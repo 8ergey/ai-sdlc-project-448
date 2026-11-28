@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CONFIG_VERSION, exportConfig, parseConfigFile } from "./config-file";
+import { CONFIG_VERSION, convertLegacyConfig, exportConfig, parseConfigFile } from "./config-file";
 import { seedConfig } from "./seed";
 
 const parseWith = (change: (file: Record<string, any>) => void) => {
@@ -10,12 +10,99 @@ const parseWith = (change: (file: Record<string, any>) => void) => {
 
 const errorsOf = (result: ReturnType<typeof parseConfigFile>) => (result.ok ? [] : result.errors);
 
+describe("формат v1", () => {
+  const legacy = {
+    ...seedConfig,
+    permissions: [
+      {
+        id: "legacy-group",
+        subject: { type: "group" as const, id: "accounting" },
+        serviceId: "ledger",
+      },
+      { id: "legacy-direct", subject: { type: "user" as const, id: "anna" }, serviceId: "ledger" },
+    ],
+  };
+
+  it("проверяет v1 отдельно и преобразует его с сохранением ID, связей и порядка", () => {
+    const result = parseConfigFile(JSON.stringify({ version: 1, ...legacy }));
+
+    expect(result).toEqual({ ok: true, legacy });
+    if (!result.ok || !("legacy" in result)) {
+      throw new Error("Ожидался проверенный снимок v1");
+    }
+    expect(JSON.parse(exportConfig(convertLegacyConfig(result.legacy)))).toEqual({
+      version: 2,
+      ...legacy,
+      permissions: legacy.permissions.map((permission) => ({
+        ...permission,
+        validity: { kind: "permanent" },
+      })),
+    });
+  });
+
+  it("отклоняет повреждённый v1 до преобразования", () => {
+    expect(
+      errorsOf(parseConfigFile(JSON.stringify({ version: 1, ...legacy, groups: [] }))),
+    ).toContain("permissions[0]: нет группы «accounting»");
+  });
+
+  it("отклоняет более старые версии", () => {
+    expect(errorsOf(parseConfigFile(JSON.stringify({ version: 0, ...legacy })))).toContain(
+      "Версия формата 0 не поддерживается",
+    );
+  });
+});
+
 describe("экспорт и импорт конфигурации", () => {
   it("пишет в файл целочисленную версию формата", () => {
     const file = JSON.parse(exportConfig(seedConfig));
 
-    expect(file.version).toBe(CONFIG_VERSION);
+    expect(file.version).toBe(2);
     expect(Number.isInteger(file.version)).toBe(true);
+  });
+
+  it("сохраняет после экспорта и чтения истёкшие и пересекающиеся периоды", () => {
+    const period = {
+      kind: "period" as const,
+      startsAt: "2000-02-28T00:00:00.000Z",
+      endsAt: "2000-03-01T00:00:00.000Z",
+    };
+    const permission = { ...seedConfig.permissions[0], validity: period };
+    const config = {
+      ...seedConfig,
+      permissions: [
+        permission,
+        {
+          ...permission,
+          id: "overlap",
+          validity: { ...period, startsAt: "2000-02-29T00:00:00.000Z" },
+        },
+      ],
+    };
+
+    expect(parseConfigFile(exportConfig(config))).toEqual({ ok: true, config });
+  });
+
+  it.each([
+    ["отсутствующий режим", undefined],
+    ["null вместо режима", null],
+    ["пустой режим", { kind: "" }],
+    ["неизвестный режим", { kind: "temporary" }],
+    ["отсутствующий конец", { kind: "period", startsAt: "2028-02-29T00:00:00.000Z" }],
+    ...[
+      "2028-02-29T00:00:00Z",
+      "2028-02-29T00:00:00.000+00:00",
+      "2027-02-29T00:00:00.000Z",
+      "2028-02-29T01:00:00.000Z",
+      "2028-03-01T00:00:00.000Z",
+    ].map((startsAt): [string, unknown] => [
+      startsAt,
+      { kind: "period", startsAt, endsAt: "2028-03-01T00:00:00.000Z" },
+    ]),
+  ])("отклоняет неверный срок: %s", (_, validity) => {
+    const result = parseWith((file) => (file.permissions[0].validity = validity));
+
+    expect(errorsOf(result)).toEqual([expect.stringMatching(/^permissions\[0\].+/)]);
   });
 
   it("возвращает ту же конфигурацию после экспорта и импорта", () => {

@@ -1,7 +1,7 @@
 import { MantineProvider } from "@mantine/core";
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { exportConfig } from "../app/config-file";
 import { seedConfig } from "../app/seed";
 import { STORAGE_KEY } from "../app/storage";
@@ -25,7 +25,65 @@ const upload = async (text: string) => {
   await userEvent.setup().upload(screen.getByTestId("import-input"), file);
 };
 
+afterEach(() => vi.useRealTimers());
+
+const selectPeriod = async (subject: string) => {
+  const events = userEvent.setup();
+  await events.selectOptions(screen.getByTestId("permission-subject-select"), subject);
+  await events.selectOptions(screen.getByTestId("permission-service-select"), "Учёт");
+  await events.selectOptions(screen.getByRole("combobox", { name: "Срок действия" }), "На период");
+  return events;
+};
+
 describe("редактирование разрешений", () => {
+  it.each([
+    ["permission-starts-at", "последнюю"],
+    ["permission-expires-at", "первую"],
+  ])("отклоняет неполный период, когда заполнено поле %s", async (field, missing) => {
+    const saved = exportConfig(seedConfig);
+    localStorage.setItem(STORAGE_KEY, saved);
+    renderApp();
+    const events = await selectPeriod("Вера Лисицына");
+    fireEvent.change(screen.getByTestId(field), { target: { value: "2040-12-31" } });
+    await events.click(screen.getByTestId("permission-add"));
+
+    expect(screen.getByTestId("permission-message")).toHaveTextContent(`Укажите ${missing} дату`);
+    expect(screen.getAllByTestId(/^permission-item-/)).toHaveLength(seedConfig.permissions.length);
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
+  });
+
+  it.each(["Вера Лисицына", "Группа «Разработка»"])(
+    "показывает выданный %s период, хранит историю и отзывает выбранную запись",
+    async (subject) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date("2027-12-07T12:00:00Z"));
+      renderApp();
+      const events = await selectPeriod(subject);
+      for (const field of ["permission-starts-at", "permission-expires-at"]) {
+        fireEvent.change(screen.getByTestId(field), { target: { value: "2027-12-07" } });
+      }
+      await events.click(screen.getByTestId("permission-add"));
+      expect(screen.getByTestId("permission-item-p6")).toHaveTextContent("#p6");
+      expect(screen.getByTestId("permission-item-p6")).toHaveTextContent(
+        "2027-12-07 — 2027-12-07 UTC",
+      );
+      expect(screen.getByTestId("permission-item-p6")).toHaveTextContent("Действует");
+
+      vi.setSystemTime(new Date("2027-12-08T00:00:00Z"));
+      await events.click(screen.getByRole("button", { name: "Проверить сейчас" }));
+      expect(screen.getByTestId("permission-item-p6")).toHaveTextContent("Разрешение истекло");
+      for (const field of ["permission-starts-at", "permission-expires-at"]) {
+        fireEvent.change(screen.getByTestId(field), { target: { value: "2027-12-08" } });
+      }
+      await events.click(screen.getByTestId("permission-add"));
+      expect(screen.getByTestId("permission-item-p6")).toHaveTextContent("Разрешение истекло");
+      expect(screen.getByTestId("permission-item-p7")).toHaveTextContent("Действует");
+      await events.click(screen.getByTestId("permission-remove-p6"));
+      expect(screen.queryByTestId("permission-item-p6")).not.toBeInTheDocument();
+      expect(screen.getByTestId("permission-item-p7")).toHaveTextContent(subject);
+    },
+  );
+
   it("показывает все разрешения конфигурации", () => {
     renderApp();
 

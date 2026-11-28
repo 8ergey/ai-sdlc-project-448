@@ -1,7 +1,8 @@
 import { MantineProvider } from "@mantine/core";
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Config } from "../app";
 import { exportConfig } from "../app/config-file";
 import { seedConfig } from "../app/seed";
 import { STORAGE_KEY } from "../app/storage";
@@ -25,7 +26,179 @@ const employeeOptions = () =>
     .getAllByRole("option")
     .map((option) => option.textContent);
 
+afterEach(() => vi.useRealTimers());
+
+const groupPeriod: Config["permissions"][number] = {
+  ...seedConfig.permissions[1],
+  validity: {
+    kind: "period",
+    startsAt: "2027-12-07T00:00:00.000Z",
+    endsAt: "2027-12-14T00:00:00.000Z",
+  },
+};
+
+const evaluateOn = (day: string) =>
+  fireEvent.change(screen.getByTestId("evaluation-time"), { target: { value: day } });
+
+const upload = (text: string) =>
+  userEvent
+    .setup()
+    .upload(
+      screen.getByTestId("import-input"),
+      new File([text], "config.json", { type: "application/json" }),
+    );
+
+describe("преобразование и восстановление на экране", () => {
+  const legacy = JSON.stringify({
+    version: 1,
+    ...seedConfig,
+    permissions: seedConfig.permissions
+      .slice(0, 2)
+      .map(({ id, subject, serviceId }) => ({ id, subject, serviceId })),
+  });
+
+  it("сохраняет открытый снимок и фильтр после отмены v1 и ошибки импорта", async () => {
+    const saved = exportConfig(seedConfig);
+    localStorage.setItem(STORAGE_KEY, saved);
+    renderApp();
+    const events = userEvent.setup();
+    const group = screen.getByRole("combobox", { name: "Группа" });
+    await events.selectOptions(group, "Разработка");
+    await pick("Вера Лисицына", "Репозиторий");
+    await upload(legacy);
+    const confirm = await screen.findByTestId("migration-confirmation");
+    expect(confirm).toHaveTextContent("бессрочными");
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
+    await events.click(within(confirm).getByRole("button", { name: "Отмена" }));
+    expect(screen.queryByTestId("migration-confirmation")).not.toBeInTheDocument();
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
+
+    const broken = JSON.parse(saved);
+    broken.permissions[2].validity = {
+      kind: "period",
+      startsAt: "2027-02-29T00:00:00.000Z",
+      endsAt: "2027-03-02T00:00:00.000Z",
+    };
+    await upload(JSON.stringify(broken));
+    expect(await screen.findByTestId("import-error")).toHaveTextContent("permissions[2]");
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
+    expect(screen.getByTestId("access-result")).toHaveTextContent("Доступ есть");
+    expect(screen.getAllByTestId(/^permission-item-/)).toHaveLength(seedConfig.permissions.length);
+
+    await upload(exportConfig({ ...seedConfig, permissions: [seedConfig.permissions[3]] }));
+    await screen.findByTestId("import-status");
+    expect(group).toHaveDisplayValue("Разработка");
+    expect(screen.getByTestId("user-select")).toHaveDisplayValue("Вера Лисицына");
+    expect(screen.getByTestId("access-result")).toHaveTextContent("Доступ есть");
+  });
+
+  it("ожидает подтверждения сохранённого v1 и затем открывает v2", async () => {
+    localStorage.setItem(STORAGE_KEY, legacy);
+    renderApp();
+    const confirm = screen.getByTestId("migration-confirmation");
+    expect(screen.queryByTestId("user-select")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("export-link")).not.toBeInTheDocument();
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(legacy);
+
+    await userEvent.setup().click(within(confirm).getByRole("button", { name: "Преобразовать" }));
+    expect(screen.queryByTestId("migration-confirmation")).not.toBeInTheDocument();
+    expect(screen.getByTestId("export-link")).toBeInTheDocument();
+    expect(screen.getAllByTestId(/^permission-item-/)).toHaveLength(2);
+    expect(screen.getByTestId("permission-item-p1")).toHaveTextContent("Бессрочно");
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(
+      exportConfig({ ...seedConfig, permissions: seedConfig.permissions.slice(0, 2) }),
+    );
+  });
+
+  it("показывает причину ошибки запуска и открывает принятый файл", async () => {
+    localStorage.setItem(STORAGE_KEY, "{broken");
+    renderApp();
+    expect(screen.getByTestId("startup-error")).toHaveTextContent("Файл не разбирается как JSON");
+    expect(screen.queryByTestId("permission-add")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("export-link")).not.toBeInTheDocument();
+
+    await upload("[]");
+    await screen.findByTestId("import-error");
+    expect(localStorage.getItem(STORAGE_KEY)).toBe("{broken");
+    const valid = exportConfig({ ...seedConfig, permissions: [groupPeriod] });
+    await upload(valid);
+    await screen.findByTestId("import-status");
+    expect(screen.queryByTestId("startup-error")).not.toBeInTheDocument();
+    expect(screen.getByTestId("permission-item-p2")).toBeInTheDocument();
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(valid);
+  });
+});
+
 describe("экран расчёта доступа", () => {
+  it("проверяет групповой период по дню UTC и возвращается к часам устройства", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2027-12-06T23:59:59.999Z"));
+    localStorage.setItem(STORAGE_KEY, exportConfig({ ...seedConfig, permissions: [groupPeriod] }));
+    renderApp();
+    await pick("Анна Белова", "Учёт");
+
+    evaluateOn("2027-12-06");
+    expect(screen.getByTestId("access-result")).toHaveTextContent("Доступа нет");
+    expect(screen.getByTestId("inactive-access-sources")).toHaveTextContent("Ещё не действует");
+    for (const day of ["2027-12-07", "2027-12-13"]) {
+      evaluateOn(day);
+      expect(screen.getByTestId("access-result")).toHaveTextContent("Доступ есть");
+      expect(screen.getByTestId("access-sources")).toHaveTextContent("Группа «Бухгалтерия»");
+    }
+    evaluateOn("2027-12-14");
+    expect(screen.getByTestId("access-result")).toHaveTextContent("Доступа нет");
+    expect(screen.getByTestId("inactive-access-sources")).toHaveTextContent("Разрешение истекло");
+
+    const events = userEvent.setup();
+    const now = screen.getByRole("button", { name: "Проверить сейчас" });
+    await events.click(now);
+    expect(screen.getByTestId("evaluation-time")).toHaveValue("");
+    expect(screen.getByTestId("inactive-access-sources")).toHaveTextContent("Ещё не действует");
+    vi.setSystemTime(new Date("2027-12-13T23:59:59.999Z"));
+    await events.click(now);
+    expect(screen.getByTestId("access-result")).toHaveTextContent("Доступ есть");
+    vi.setSystemTime(new Date("2027-12-14T00:00:00.000Z"));
+    await events.click(now);
+    expect(screen.getByTestId("inactive-access-sources")).toHaveTextContent("Разрешение истекло");
+    vi.setSystemTime(new Date("2027-12-13T23:59:59.999Z"));
+    await events.click(now);
+    expect(screen.getByTestId("access-result")).toHaveTextContent("Доступ есть");
+  });
+
+  it("показывает доступ через группу вместе с отдельными причинами для двух разрешений", async () => {
+    localStorage.setItem(
+      STORAGE_KEY,
+      exportConfig({
+        ...seedConfig,
+        users: seedConfig.users.map((user) =>
+          user.id === "anna" ? { ...user, groupIds: ["accounting", "support"] } : user,
+        ),
+        permissions: [
+          seedConfig.permissions[1],
+          {
+            ...seedConfig.permissions[0],
+            validity: {
+              kind: "period",
+              startsAt: "2027-12-01T00:00:00.000Z",
+              endsAt: "2027-12-06T00:00:00.000Z",
+            },
+          },
+          { ...groupPeriod, id: "p6", subject: { type: "group", id: "support" } },
+        ],
+      }),
+    );
+    renderApp();
+    await pick("Анна Белова", "Учёт");
+    evaluateOn("2027-12-06");
+
+    expect(screen.getByTestId("access-result")).toHaveTextContent("Доступ есть");
+    expect(screen.getByTestId("access-sources")).toHaveTextContent("Группа «Бухгалтерия»");
+    const inactive = within(screen.getByTestId("inactive-access-sources")).getAllByRole("listitem");
+    expect(inactive).toHaveLength(2);
+    expect(inactive[0]).toHaveTextContent(/Прямое разрешение.*p1.*Разрешение истекло/);
+    expect(inactive[1]).toHaveTextContent(/Группа «Поддержка».*p6.*Ещё не действует/);
+  });
+
   it("предлагает выбрать сотрудника и сервис до расчёта", () => {
     renderApp();
 

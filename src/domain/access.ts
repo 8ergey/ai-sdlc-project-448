@@ -1,4 +1,4 @@
-import type { Config } from "./model";
+import type { Config, PermissionValidity } from "./model";
 
 export type AccessQuery = {
   userId: string;
@@ -11,7 +11,26 @@ export type AccessSource =
   | { kind: "direct"; permissionId: string }
   | { kind: "group"; permissionId: string; groupId: string };
 
-export type AccessResult = { granted: boolean; sources: AccessSource[] };
+export type PermissionStatus = "active" | "upcoming" | "expired";
+
+export type InactiveAccessSource = AccessSource & { reason: Exclude<PermissionStatus, "active"> };
+
+export type AccessResult = {
+  granted: boolean;
+  sources: AccessSource[];
+  inactiveSources: InactiveAccessSource[];
+};
+
+export const evaluateValidity = (validity: PermissionValidity, at: Date): PermissionStatus => {
+  if (validity.kind === "permanent") {
+    return "active";
+  }
+  const moment = at.getTime();
+  if (moment < Date.parse(validity.startsAt)) {
+    return "upcoming";
+  }
+  return moment < Date.parse(validity.endsAt) ? "active" : "expired";
+};
 
 export const calculateAccess = (config: Config, query: AccessQuery): AccessResult => {
   const user = config.users.find((candidate) => candidate.id === query.userId);
@@ -20,15 +39,29 @@ export const calculateAccess = (config: Config, query: AccessQuery): AccessResul
     (permission) => permission.serviceId === query.serviceId,
   );
 
-  const direct: AccessSource[] = forService
+  const direct = forService
     .filter(({ subject }) => subject.type === "user" && subject.id === query.userId)
-    .map(({ id }) => ({ kind: "direct", permissionId: id }));
-  const viaGroups: AccessSource[] = forService
+    .map(({ id, validity }) => ({
+      source: { kind: "direct" as const, permissionId: id },
+      validity,
+    }));
+  const viaGroups = forService
     .filter(({ subject }) => subject.type === "group" && groupIds.includes(subject.id))
-    .map(({ id, subject }) => ({ kind: "group", permissionId: id, groupId: subject.id }));
+    .map(({ id, subject, validity }) => ({
+      source: { kind: "group" as const, permissionId: id, groupId: subject.id },
+      validity,
+    }));
 
-  // Прямые источники идут первыми, групповые следуют в порядке разрешений.
-  const sources = [...direct, ...viaGroups];
+  const sources: AccessSource[] = [];
+  const inactiveSources: InactiveAccessSource[] = [];
+  for (const { source, validity } of [...direct, ...viaGroups]) {
+    const status = evaluateValidity(validity, query.at);
+    if (status === "active") {
+      sources.push(source);
+    } else {
+      inactiveSources.push({ ...source, reason: status });
+    }
+  }
 
-  return { granted: sources.length > 0, sources };
+  return { granted: sources.length > 0, sources, inactiveSources };
 };

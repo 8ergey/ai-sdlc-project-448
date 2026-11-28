@@ -1,0 +1,17 @@
+id: domain-no-clock
+language: TypeScript
+severity: error
+message: «Передайте момент расчёта из слоя приложения»
+files:
+  - src/domain/**/*.ts
+ignores:
+  - src/domain/**/*.test.ts
+rule:
+  any:
+    - pattern: Date.now
+    - pattern: Date()
+    - pattern: new Date()
+    - pattern:
+        context: new Date
+        selector: new_expression
+        strictness: cst

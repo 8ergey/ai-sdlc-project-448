@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { calculateAccess } from "./access";
 import type { Config } from "./model";
 
@@ -17,16 +17,72 @@ const config: Config = {
     { id: "mail", name: "Почта" },
   ],
   permissions: [
-    { id: "p1", subject: { type: "user", id: "boris" }, serviceId: "ledger" },
-    { id: "p2", subject: { type: "group", id: "accounting" }, serviceId: "ledger" },
-    { id: "p3", subject: { type: "group", id: "support" }, serviceId: "mail" },
-    { id: "p4", subject: { type: "user", id: "anna" }, serviceId: "mail" },
+    {
+      id: "p1",
+      subject: { type: "user", id: "boris" },
+      serviceId: "ledger",
+      validity: { kind: "permanent" },
+    },
+    {
+      id: "p2",
+      subject: { type: "group", id: "accounting" },
+      serviceId: "ledger",
+      validity: { kind: "permanent" },
+    },
+    {
+      id: "p3",
+      subject: { type: "group", id: "support" },
+      serviceId: "mail",
+      validity: { kind: "permanent" },
+    },
+    {
+      id: "p4",
+      subject: { type: "user", id: "anna" },
+      serviceId: "mail",
+      validity: { kind: "permanent" },
+    },
   ],
 };
 
 const at = new Date("2026-10-06T12:00:00Z");
 
 describe("calculateAccess", () => {
+  it.each(["user", "group"] as const)("считает границы периода по at для %s", (type) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date("2040-01-01T00:00:00Z"));
+      const permission = {
+        id: "period",
+        subject: { type, id: type === "user" ? "anna" : "accounting" },
+        serviceId: "ledger",
+        validity: {
+          kind: "period" as const,
+          startsAt: "2026-12-07T00:00:00.000Z",
+          endsAt: "2026-12-14T00:00:00.000Z",
+        },
+      };
+      const check = (iso: string) =>
+        calculateAccess(
+          { ...config, permissions: [permission] },
+          {
+            userId: "anna",
+            serviceId: "ledger",
+            at: new Date(iso),
+          },
+        ).granted;
+
+      expect([
+        check("2026-12-06T23:59:59.999Z"),
+        check("2026-12-07T00:00:00.000Z"),
+        check("2026-12-13T23:59:59.999Z"),
+        check("2026-12-14T00:00:00.000Z"),
+        check("2026-12-15T00:00:00.000Z"),
+      ]).toEqual([false, true, true, false, false]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("даёт доступ по прямому разрешению", () => {
     const result = calculateAccess(config, { userId: "boris", serviceId: "ledger", at });
 
@@ -34,11 +90,88 @@ describe("calculateAccess", () => {
     expect(result.sources).toEqual([{ kind: "direct", permissionId: "p1" }]);
   });
 
+  it("сохраняет порядок действующих источников и объясняет каждый недействующий", () => {
+    const expired = {
+      kind: "period" as const,
+      startsAt: "2026-10-01T00:00:00.000Z",
+      endsAt: "2026-10-06T00:00:00.000Z",
+    };
+    const upcoming = {
+      kind: "period" as const,
+      startsAt: "2026-10-07T00:00:00.000Z",
+      endsAt: "2026-10-08T00:00:00.000Z",
+    };
+    const group = config.permissions[2];
+    const direct = config.permissions[3];
+    const result = calculateAccess(
+      {
+        ...config,
+        permissions: [
+          group,
+          direct,
+          { ...group, id: "upcoming", validity: upcoming },
+          { ...group, id: "g2" },
+          { ...direct, id: "expired", validity: expired },
+          { ...direct, id: "d2" },
+          { ...direct, id: "unrelated", serviceId: "ledger", validity: expired },
+        ],
+      },
+      { userId: "anna", serviceId: "mail", at },
+    );
+
+    expect(result).toEqual({
+      granted: true,
+      sources: [
+        { kind: "direct", permissionId: "p4" },
+        { kind: "direct", permissionId: "d2" },
+        { kind: "group", permissionId: "p3", groupId: "support" },
+        { kind: "group", permissionId: "g2", groupId: "support" },
+      ],
+      inactiveSources: [
+        { kind: "direct", permissionId: "expired", reason: "expired" },
+        { kind: "group", permissionId: "upcoming", groupId: "support", reason: "upcoming" },
+      ],
+    });
+  });
+
   it("даёт доступ по разрешению группы", () => {
     const result = calculateAccess(config, { userId: "boris", serviceId: "mail", at });
 
     expect(result.granted).toBe(true);
     expect(result.sources).toEqual([{ kind: "group", permissionId: "p3", groupId: "support" }]);
+  });
+
+  it.each(["direct", "group"] as const)("сохраняет доступ, когда истекает источник %s", (kind) => {
+    const endsAt = "2026-10-07T00:00:00.000Z";
+    const permissionId = kind === "direct" ? "p4" : "p3";
+    const withPeriod: Config = {
+      ...config,
+      permissions: config.permissions.map((permission) =>
+        permission.id === permissionId
+          ? {
+              ...permission,
+              validity: { kind: "period", startsAt: "2026-10-01T00:00:00.000Z", endsAt },
+            }
+          : permission,
+      ),
+    };
+    const query = { userId: "anna", serviceId: "mail" };
+    const before = calculateAccess(withPeriod, {
+      ...query,
+      at: new Date("2026-10-06T23:59:59.999Z"),
+    });
+    const after = calculateAccess(withPeriod, { ...query, at: new Date(endsAt) });
+
+    expect(before.sources.map((source) => source.permissionId)).toEqual(["p4", "p3"]);
+    expect(after.granted).toBe(true);
+    expect(after.sources.map((source) => source.permissionId)).toEqual([
+      kind === "direct" ? "p3" : "p4",
+    ]);
+    expect(after.inactiveSources).toEqual([
+      kind === "direct"
+        ? { kind, permissionId, reason: "expired" }
+        : { kind, permissionId, groupId: "support", reason: "expired" },
+    ]);
   });
 
   it("называет прямой и групповой источники вместе", () => {
@@ -60,7 +193,7 @@ describe("calculateAccess", () => {
   it("не даёт доступ без разрешений", () => {
     const result = calculateAccess(config, { userId: "vera", serviceId: "ledger", at });
 
-    expect(result).toEqual({ granted: false, sources: [] });
+    expect(result).toEqual({ granted: false, sources: [], inactiveSources: [] });
   });
 
   it("не берёт разрешения чужих групп и других сервисов", () => {

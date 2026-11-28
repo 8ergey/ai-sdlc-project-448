@@ -1,23 +1,41 @@
 import { Alert, Button, Group, List, Paper, Stack, Text, Title } from "@mantine/core";
 import { useState } from "react";
-import type { ImportResult } from "../app";
+import type { ImportResult, Simulator } from "../app";
 
-type Props = {
-  exportJson: () => string;
+type Props = Pick<Simulator, "migrationSource" | "confirmMigration" | "cancelMigration"> & {
+  exportJson?: () => string;
   onImport: (text: string) => ImportResult;
 };
 
-export const ConfigTransfer = ({ exportJson, onImport }: Props) => {
-  const [errors, setErrors] = useState<string[]>([]);
-  const [imported, setImported] = useState(false);
+export const ConfigTransfer = ({
+  exportJson,
+  onImport,
+  migrationSource,
+  confirmMigration,
+  cancelMigration,
+}: Props) => {
+  const [outcome, setOutcome] = useState<ImportResult | null>(null);
+  const [reading, setReading] = useState(false);
 
   const handleFile = async (file: File | undefined) => {
     if (!file) {
       return;
     }
-    const result = onImport(await file.text());
-    setImported(result.ok);
-    setErrors(result.ok ? [] : result.errors);
+    setReading(true);
+    setOutcome(null);
+    let contents: string;
+    try {
+      contents = await file.text();
+    } catch {
+      if (migrationSource === "file") {
+        cancelMigration();
+      }
+      setOutcome({ status: "error", errors: ["Не удалось прочитать выбранный файл"] });
+      return;
+    } finally {
+      setReading(false);
+    }
+    setOutcome(onImport(contents));
   };
 
   return (
@@ -27,18 +45,21 @@ export const ConfigTransfer = ({ exportJson, onImport }: Props) => {
           Конфигурация
         </Title>
         <Group>
-          <Button
-            component="a"
-            variant="default"
-            data-testid="export-link"
-            download="access-policy-config.json"
-            href={`data:application/json;charset=utf-8,${encodeURIComponent(exportJson())}`}
-          >
-            Экспортировать
-          </Button>
+          {exportJson && (
+            <Button
+              component="a"
+              variant="default"
+              data-testid="export-link"
+              download="access-policy-config.json"
+              href={`data:application/json;charset=utf-8,${encodeURIComponent(exportJson())}`}
+            >
+              Экспортировать
+            </Button>
+          )}
           <input
             type="file"
             accept=".json,application/json"
+            disabled={reading}
             aria-label="Импортировать конфигурацию"
             data-testid="import-input"
             onChange={(event) => {
@@ -47,15 +68,59 @@ export const ConfigTransfer = ({ exportJson, onImport }: Props) => {
             }}
           />
         </Group>
-        {imported && <Text data-testid="import-status">Конфигурация заменена</Text>}
-        {errors.length > 0 && (
+        {migrationSource && (
+          <Alert
+            color="blue"
+            title="Преобразовать конфигурацию JSON v1?"
+            data-testid="migration-confirmation"
+          >
+            <Stack gap="xs">
+              <Text size="sm">
+                {migrationSource === "storage"
+                  ? "В браузере сохранён снимок JSON v1."
+                  : "В выбранном файле используется JSON v1."}{" "}
+                После преобразования все разрешения станут бессрочными. Экспорт будет в формате JSON
+                v2.
+              </Text>
+              <Group>
+                <Button
+                  size="compact-sm"
+                  disabled={reading}
+                  onClick={() => {
+                    confirmMigration();
+                    setOutcome({ status: "applied" });
+                  }}
+                >
+                  Преобразовать
+                </Button>
+                <Button
+                  size="compact-sm"
+                  variant="default"
+                  disabled={reading}
+                  onClick={() => {
+                    cancelMigration();
+                    setOutcome(null);
+                  }}
+                >
+                  Отмена
+                </Button>
+              </Group>
+            </Stack>
+          </Alert>
+        )}
+        {outcome?.status === "applied" && (
+          <Text component="output" data-testid="import-status">
+            Конфигурация заменена
+          </Text>
+        )}
+        {outcome?.status === "error" && (
           <Alert
             color="red"
             title="Файл не принят, конфигурация осталась прежней"
             data-testid="import-error"
           >
             <List>
-              {errors.map((error) => (
+              {outcome.errors.map((error) => (
                 <List.Item key={error}>{error}</List.Item>
               ))}
             </List>

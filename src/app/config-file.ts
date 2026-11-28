@@ -1,20 +1,30 @@
 import type { Config, Group, Permission, Service, User } from "../domain/model";
-
-// Формат файла конфигурации (JSON, одинаковый для экспорта, импорта и хранения в браузере):
-//   {
-//     "version": 1,                                   целое число
-//     "users": [{ "id", "name", "groupIds": [groupId] }],
-//     "groups": [{ "id", "name" }],
-//     "services": [{ "id", "name" }],
-//     "permissions": [{ "id", "subject": { "type": "user" | "group", "id" }, "serviceId" }]
-//   }
+import { isUtcMidnight } from "./utc-days";
 // Идентификаторы внутри списка уникальны. Разрешения и участие в группах ссылаются на
 // существующие записи, иначе файл отвергается целиком. Неизвестные поля игнорируются: новые
 // поля добавляются как необязательные, версия растёт только при несовместимой правке.
 
-export const CONFIG_VERSION = 1;
+export const CONFIG_VERSION = 2;
 
-export type ParseResult = { ok: true; config: Config } | { ok: false; errors: string[] };
+type PermissionIdentity = Omit<Permission, "validity">;
+type ConfigWithPermissions<P extends PermissionIdentity> = Omit<Config, "permissions"> & {
+  permissions: P[];
+};
+export type LegacyConfig = ConfigWithPermissions<PermissionIdentity>;
+type ParseFailure = { ok: false; errors: string[] };
+
+export type ParseResult =
+  | { ok: true; config: Config }
+  | { ok: true; legacy: LegacyConfig }
+  | ParseFailure;
+
+export const convertLegacyConfig = (legacy: LegacyConfig): Config => ({
+  ...legacy,
+  permissions: legacy.permissions.map((permission) => ({
+    ...permission,
+    validity: { kind: "permanent" },
+  })),
+});
 
 type Json = Record<string, unknown>;
 
@@ -26,7 +36,7 @@ const isText = (value: unknown): value is string => typeof value === "string" &&
 export const exportConfig = (config: Config): string =>
   JSON.stringify({ version: CONFIG_VERSION, ...config }, null, 2);
 
-const readList = <T>(
+const readList = <T extends { id: string }>(
   root: Json,
   key: string,
   errors: string[],
@@ -50,7 +60,7 @@ const readList = <T>(
     if (read === null || errors.length > before) {
       return;
     }
-    const id = (read as { id: string }).id;
+    const { id } = read;
     if (ids.has(id)) {
       errors.push(`${where}: идентификатор «${id}» уже занят`);
       return;
@@ -86,7 +96,11 @@ const readUser = (item: Json, where: string, errors: string[]): User => {
   };
 };
 
-const readPermission = (item: Json, where: string, errors: string[]): Permission | null => {
+const readPermissionIdentity = (
+  item: Json,
+  where: string,
+  errors: string[],
+): PermissionIdentity | null => {
   const { subject } = item;
   if (!isObject(subject)) {
     errors.push(`${where}: поле subject должно быть объектом`);
@@ -103,7 +117,37 @@ const readPermission = (item: Json, where: string, errors: string[]): Permission
   };
 };
 
-const checkReferences = (config: Config, source: Json, errors: string[]): void => {
+const readPermission = (item: Json, where: string, errors: string[]): Permission | null => {
+  const identity = readPermissionIdentity(item, where, errors);
+  if (identity === null) {
+    return null;
+  }
+  const { validity } = item;
+  if (!isObject(validity) || (validity.kind !== "permanent" && validity.kind !== "period")) {
+    errors.push(`${where}: поле validity.kind должно быть permanent или period`);
+    return null;
+  }
+  if (validity.kind === "permanent") {
+    return { ...identity, validity: { kind: "permanent" } };
+  }
+  const { startsAt, endsAt } = validity;
+  if (!isUtcMidnight(startsAt) || !isUtcMidnight(endsAt)) {
+    errors.push(
+      `${where}: startsAt и endsAt должны быть существующими датами в формате YYYY-MM-DDT00:00:00.000Z`,
+    );
+    return null;
+  }
+  if (endsAt <= startsAt) {
+    errors.push(`${where}: endsAt должно быть позже startsAt`);
+    return null;
+  }
+  return {
+    ...identity,
+    validity: { kind: "period", startsAt, endsAt },
+  };
+};
+
+const checkReferences = (config: LegacyConfig, source: Json, errors: string[]): void => {
   const groups = new Set(config.groups.map(({ id }) => id));
   const users = new Set(config.users.map(({ id }) => id));
   const services = new Set(config.services.map(({ id }) => id));
@@ -133,6 +177,24 @@ const checkReferences = (config: Config, source: Json, errors: string[]): void =
   }
 };
 
+const readConfig = <P extends PermissionIdentity>(
+  root: Json,
+  readPermissionItem: (item: Json, where: string, errors: string[]) => P | null,
+): { ok: true; config: ConfigWithPermissions<P> } | ParseFailure => {
+  const errors: string[] = [];
+  const config: ConfigWithPermissions<P> = {
+    users: readList(root, "users", errors, readUser),
+    groups: readList(root, "groups", errors, readNamed),
+    services: readList(root, "services", errors, readNamed),
+    permissions: readList(root, "permissions", errors, readPermissionItem),
+  };
+  if (errors.length > 0) {
+    return { ok: false, errors };
+  }
+  checkReferences(config, root, errors);
+  return errors.length > 0 ? { ok: false, errors } : { ok: true, config };
+};
+
 /** Проверяет файл целиком и ничего не меняет. Либо готовая конфигурация, либо список причин. */
 export const parseConfigFile = (text: string): ParseResult => {
   let root: unknown;
@@ -154,17 +216,12 @@ export const parseConfigFile = (text: string): ParseResult => {
       errors: [`Версия формата ${version} новее поддерживаемой ${CONFIG_VERSION}`],
     };
   }
-
-  const errors: string[] = [];
-  const config: Config = {
-    users: readList(root, "users", errors, readUser),
-    groups: readList(root, "groups", errors, readNamed),
-    services: readList(root, "services", errors, readNamed),
-    permissions: readList(root, "permissions", errors, readPermission),
-  };
-  if (errors.length > 0) {
-    return { ok: false, errors };
+  if (version === CONFIG_VERSION) {
+    return readConfig(root, readPermission);
   }
-  checkReferences(config, root, errors);
-  return errors.length > 0 ? { ok: false, errors } : { ok: true, config };
+  if (version === 1) {
+    const result = readConfig(root, readPermissionIdentity);
+    return result.ok ? { ok: true, legacy: result.config } : result;
+  }
+  return { ok: false, errors: [`Версия формата ${version} не поддерживается`] };
 };
