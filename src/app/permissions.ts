@@ -1,9 +1,7 @@
 import type { Config, PermissionValidity, Subject } from "../domain/model";
-import { isUtcMidnight, parseUtcDay, shiftUtcDay } from "./utc-days";
+import type { PermissionRequest } from ".";
+import { parseUtcDay, shiftUtcDay } from "./utc-days";
 
-export type PermissionRequest =
-  | { kind: "permanent" }
-  | { kind: "period"; firstDay: string; lastDay: string };
 type GrantFailure = { ok: false; message: string };
 type AddPermissionResult = { ok: true; config: Config } | GrantFailure;
 
@@ -44,14 +42,14 @@ const resolveValidity = (request: PermissionRequest, at: Date): PermissionValidi
   if (last.getTime() < start.getTime()) {
     return "Последняя дата периода раньше первой";
   }
-  const endsAt = shiftUtcDay(last, 1);
-  if (!isUtcMidnight(endsAt)) {
+  const end = shiftUtcDay(last, 1);
+  if (end === null) {
     return "Для последней даты периода нельзя сохранить следующую дату UTC";
   }
-  if (Date.parse(endsAt) <= at.getTime()) {
+  if (end.getTime() <= at.getTime()) {
     return "Указанный период уже истёк";
   }
-  return { kind: "period", startsAt: start.toISOString(), endsAt };
+  return { kind: "period", startsAt: start.toISOString(), endsAt: end.toISOString() };
 };
 
 export const addPermission = (

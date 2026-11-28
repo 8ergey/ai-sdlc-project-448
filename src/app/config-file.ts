@@ -1,4 +1,5 @@
 import type { Config, Group, Permission, Service, User } from "../domain/model";
+import type { LegacyConfig, ParseResult } from ".";
 import { isUtcMidnight } from "./utc-days";
 // Идентификаторы внутри списка уникальны. Разрешения и участие в группах ссылаются на
 // существующие записи, иначе файл отвергается целиком. Неизвестные поля игнорируются: новые
@@ -10,13 +11,7 @@ type PermissionIdentity = Omit<Permission, "validity">;
 type ConfigWithPermissions<P extends PermissionIdentity> = Omit<Config, "permissions"> & {
   permissions: P[];
 };
-export type LegacyConfig = ConfigWithPermissions<PermissionIdentity>;
 type ParseFailure = { ok: false; errors: string[] };
-
-export type ParseResult =
-  | { ok: true; config: Config }
-  | { ok: true; legacy: LegacyConfig }
-  | ParseFailure;
 
 export const convertLegacyConfig = (legacy: LegacyConfig): Config => ({
   ...legacy,
@@ -133,11 +128,11 @@ const readPermission = (item: Json, where: string, errors: string[]): Permission
   const { startsAt, endsAt } = validity;
   if (!isUtcMidnight(startsAt) || !isUtcMidnight(endsAt)) {
     errors.push(
-      `${where}: startsAt и endsAt должны быть существующими датами в формате YYYY-MM-DDT00:00:00.000Z`,
+      `${where}: startsAt и endsAt должны быть существующими датами ISO 8601 с суффиксом T00:00:00.000Z`,
     );
     return null;
   }
-  if (endsAt <= startsAt) {
+  if (Date.parse(endsAt) <= Date.parse(startsAt)) {
     errors.push(`${where}: endsAt должно быть позже startsAt`);
     return null;
   }

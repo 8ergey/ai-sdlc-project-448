@@ -3,11 +3,9 @@ import { calculateAccess, evaluateValidity } from "../domain/access";
 import type { AccessResult, PermissionStatus } from "../domain/access";
 import type { Config, Permission, Subject } from "../domain/model";
 import { convertLegacyConfig, exportConfig, parseConfigFile } from "./config-file";
-import type { LegacyConfig } from "./config-file";
 import { addPermission, removePermission } from "./permissions";
-import type { PermissionRequest } from "./permissions";
 import { loadConfig, saveConfig } from "./storage";
-import { parseUtcDay, shiftUtcDay } from "./utc-days";
+import { formatUtcDay, parseUtcDay, shiftUtcDay } from "./utc-days";
 
 export type {
   AccessResult,
@@ -24,7 +22,23 @@ export type {
   Subject,
   User,
 } from "../domain/model";
-export type { PermissionRequest } from "./permissions";
+export type PermissionRequest =
+  | { kind: "permanent" }
+  | { kind: "period"; firstDay: string; lastDay: string };
+
+export type LegacyConfig = Omit<Config, "permissions"> & {
+  permissions: Omit<Permission, "validity">[];
+};
+
+export type ConfigLoad =
+  | { status: "empty" | "ready"; config: Config }
+  | { status: "legacy"; legacy: LegacyConfig }
+  | { status: "error"; errors: string[] };
+
+export type ParseResult =
+  | { ok: true; config: Config }
+  | { ok: true; legacy: LegacyConfig }
+  | { ok: false; errors: string[] };
 
 export type GrantResult = { ok: true } | { ok: false; message: string };
 export type ImportResult =
@@ -61,14 +75,18 @@ export type Simulator = {
 
 const describePermission = (permission: Permission, at: Date): PermissionRow => {
   const { validity } = permission;
+  const lastDay = validity.kind === "period" ? shiftUtcDay(new Date(validity.endsAt), -1) : null;
+  if (validity.kind === "period" && lastDay === null) {
+    throw new Error(`У разрешения ${permission.id} недействительная граница периода`);
+  }
   return {
     permission,
     status: evaluateValidity(validity, at),
     dates:
-      validity.kind === "period"
+      validity.kind === "period" && lastDay !== null
         ? {
-            firstDay: validity.startsAt.slice(0, 10),
-            lastDay: shiftUtcDay(new Date(validity.endsAt), -1).slice(0, 10),
+            firstDay: formatUtcDay(new Date(validity.startsAt)),
+            lastDay: formatUtcDay(lastDay),
           }
         : null,
   };
@@ -96,7 +114,7 @@ export const useSimulator = (): Simulator => {
           permissionRows: config.permissions.map((permission) =>
             describePermission(permission, now),
           ),
-          evaluationDay: evaluationDate?.toISOString().slice(0, 10) ?? "",
+          evaluationDay: evaluationDate === null ? "" : formatUtcDay(evaluationDate),
           selectEvaluationDay: (day) => {
             const date = parseUtcDay(day);
             if (date !== null || day === "") {

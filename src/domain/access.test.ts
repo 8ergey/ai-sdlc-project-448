@@ -197,9 +197,20 @@ describe("calculateAccess", () => {
   });
 
   it("не берёт разрешения чужих групп и других сервисов", () => {
-    const result = calculateAccess(config, { userId: "boris", serviceId: "unknown", at });
+    const result = calculateAccess(
+      {
+        ...config,
+        groups: [...config.groups, { id: "outsiders", name: "Другая группа" }],
+        permissions: config.permissions.map((permission) =>
+          permission.id === "p2"
+            ? { ...permission, subject: { type: "group", id: "outsiders" } }
+            : permission,
+        ),
+      },
+      { userId: "anna", serviceId: "ledger", at },
+    );
 
-    expect(result.granted).toBe(false);
+    expect(result).toEqual({ granted: false, sources: [], inactiveSources: [] });
   });
 
   it("принимает момент расчёта параметром и даёт тот же ответ в любое время", () => {

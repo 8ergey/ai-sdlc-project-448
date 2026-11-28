@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { calculateAccess } from "../domain/access";
 import { addPermission, removePermission } from "./permissions";
-import type { PermissionRequest } from "./permissions";
+import type { PermissionRequest } from ".";
 import type { Subject } from "../domain/model";
 import { seedConfig } from "./seed";
+import { exportConfig } from "./config-file";
 
 const accessOf = (config: typeof seedConfig, userId: string, serviceId: string) =>
   calculateAccess(config, { userId, serviceId, at: new Date("2026-01-01T00:00:00Z") });
@@ -70,11 +71,13 @@ describe("добавление разрешения", () => {
   ])("сохраняет период %s – %s с исключённой границей UTC", (firstDay, lastDay, exclusiveDay) => {
     const next = grant(seedConfig, vera, "ledger", period(firstDay, lastDay));
 
-    expect(next.permissions.at(-1)?.validity).toEqual({
+    const expected = {
       kind: "period",
       startsAt: firstDay + "T00:00:00.000Z",
       endsAt: exclusiveDay + "T00:00:00.000Z",
-    });
+    };
+    expect(next.permissions.at(-1)?.validity).toEqual(expected);
+    expect(JSON.parse(exportConfig(next)).permissions.at(-1).validity).toEqual(expected);
   });
 
   it.each([

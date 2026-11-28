@@ -25,7 +25,11 @@ const upload = async (text: string) => {
   await userEvent.setup().upload(screen.getByTestId("import-input"), file);
 };
 
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+});
 
 const selectPeriod = async (subject: string) => {
   const events = userEvent.setup();
@@ -36,6 +40,143 @@ const selectPeriod = async (subject: string) => {
 };
 
 describe("редактирование разрешений", () => {
+  it.each([
+    ["2026-03-29", "2026-03-30", -120],
+    ["2026-10-25", "2026-10-26", -60],
+  ])(
+    "сохраняет однодневный период %s при DST и переносе Берлин → Нью-Йорк",
+    async (day, nextDay, berlinOffset) => {
+      vi.stubEnv("TZ", "Europe/Berlin");
+      expect(new Date(`${day}T12:00:00Z`).getTimezoneOffset()).toBe(berlinOffset);
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const moment = new Date("2026-01-01T12:00:00Z").getTime();
+      vi.setSystemTime(moment);
+      const first = renderApp();
+      const events = await selectPeriod("Вера Лисицына");
+      for (const field of ["permission-starts-at", "permission-expires-at"])
+        fireEvent.change(screen.getByTestId(field), { target: { value: day } });
+      await events.click(screen.getByTestId("permission-add"));
+      expect(screen.getByTestId("permission-item-p6")).toHaveTextContent(`${day} — ${day} UTC`);
+      const exported = decodeURIComponent(
+        screen.getByTestId("export-link").getAttribute("href") ?? "",
+      ).split("charset=utf-8,")[1];
+      const startsAt = `${day}T00:00:00.000Z`;
+      const endsAt = `${nextDay}T00:00:00.000Z`;
+      expect(JSON.parse(exported).permissions.at(-1).validity).toEqual({
+        kind: "period",
+        startsAt,
+        endsAt,
+      });
+      vi.stubEnv("TZ", "America/New_York");
+      expect(new Date(`${day}T12:00:00Z`).getTimezoneOffset()).toBe(240);
+      expect(Date.now()).toBe(moment);
+      await events.click(screen.getByTestId("permission-remove-p6"));
+      expect(screen.queryByTestId("permission-item-p6")).not.toBeInTheDocument();
+      expect(localStorage.getItem(STORAGE_KEY)).not.toBe(exported);
+      await upload(exported);
+      await screen.findByTestId("import-status");
+      expect(screen.getByTestId("permission-item-p6")).toHaveTextContent(`${day} — ${day} UTC`);
+      expect(localStorage.getItem(STORAGE_KEY)).toBe(exported);
+      first.unmount();
+      renderApp();
+      expect(screen.getByTestId("permission-item-p6")).toHaveTextContent(`${day} — ${day} UTC`);
+      await pickAccess("Вера Лисицына", "Учёт");
+      fireEvent.change(screen.getByTestId("evaluation-time"), { target: { value: day } });
+      expect(screen.getByTestId("access-result")).toHaveTextContent("Доступ есть");
+      fireEvent.change(screen.getByTestId("evaluation-time"), { target: { value: nextDay } });
+      expect(screen.getByTestId("access-result")).toHaveTextContent("Доступа нет");
+      for (const [at, granted] of [
+        [Date.parse(startsAt) - 1, false],
+        [Date.parse(startsAt), true],
+        [Date.parse(endsAt) - 1, true],
+        [Date.parse(endsAt), false],
+      ] as const) {
+        vi.setSystemTime(at);
+        await events.click(screen.getByRole("button", { name: "Проверить сейчас" }));
+        expect(screen.getByTestId("access-result")).toHaveTextContent(
+          granted ? "Доступ есть" : "Доступа нет",
+        );
+      }
+      expect(screen.getByTestId("permission-item-p6")).toHaveTextContent("Разрешение истекло");
+      expect(localStorage.getItem(STORAGE_KEY)).toBe(exported);
+    },
+  );
+  it.each([
+    {
+      day: "9999-12-31",
+      nextDay: "10000-01-01",
+      followingDay: "10000-01-02",
+      startsAt: "9999-12-31T00:00:00.000Z",
+      endsAt: "+010000-01-01T00:00:00.000Z",
+    },
+    {
+      day: "10000-01-02",
+      nextDay: "10000-01-03",
+      followingDay: "10000-01-04",
+      startsAt: "+010000-01-02T00:00:00.000Z",
+      endsAt: "+010000-01-03T00:00:00.000Z",
+    },
+  ])(
+    "выдаёт день $day и проверяет следующие дни после импорта",
+    async ({ day, nextDay, followingDay, startsAt, endsAt }) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date("9999-12-31T12:00:00Z"));
+      const first = renderApp();
+      const events = await selectPeriod("Вера Лисицына");
+      for (const field of ["permission-starts-at", "permission-expires-at"]) {
+        fireEvent.change(screen.getByTestId(field), { target: { value: day } });
+      }
+      await events.click(screen.getByTestId("permission-add"));
+      expect(screen.getByTestId("permission-message")).toHaveTextContent("Разрешение выдано");
+      const exported = decodeURIComponent(
+        screen.getByTestId("export-link").getAttribute("href") ?? "",
+      ).split("charset=utf-8,")[1];
+      expect(JSON.parse(exported).permissions.at(-1).validity).toEqual({
+        kind: "period",
+        startsAt,
+        endsAt,
+      });
+      await events.click(screen.getByTestId("permission-remove-p6"));
+      expect(screen.queryByTestId("permission-item-p6")).not.toBeInTheDocument();
+      expect(localStorage.getItem(STORAGE_KEY)).not.toBe(exported);
+      await upload(exported);
+      await screen.findByTestId("import-status");
+      expect(screen.getByTestId("permission-item-p6")).toBeInTheDocument();
+      first.unmount();
+      renderApp();
+      expect(screen.getByTestId("permission-item-p6")).toHaveTextContent(`${day} — ${day} UTC`);
+      await pickAccess("Вера Лисицына", "Учёт");
+      fireEvent.change(screen.getByTestId("evaluation-time"), { target: { value: day } });
+      expect(screen.getByTestId("access-result")).toHaveTextContent("Доступ есть");
+      fireEvent.change(screen.getByTestId("evaluation-time"), { target: { value: nextDay } });
+      expect(screen.getByTestId("evaluation-time")).toHaveValue(nextDay);
+      expect(screen.getByTestId("access-result")).toHaveTextContent("Доступа нет");
+      expect(screen.getByTestId("inactive-access-sources")).toHaveTextContent("Разрешение истекло");
+      fireEvent.change(screen.getByTestId("evaluation-time"), { target: { value: followingDay } });
+      expect(screen.getByTestId("evaluation-time")).toHaveValue(followingDay);
+      expect(screen.getByTestId("access-result")).toHaveTextContent("Доступа нет");
+    },
+  );
+  it("требует явно выбрать срок перед выдачей", async () => {
+    const saved = exportConfig(seedConfig);
+    localStorage.setItem(STORAGE_KEY, saved);
+    renderApp();
+    const events = userEvent.setup();
+    await events.selectOptions(screen.getByTestId("permission-subject-select"), "Вера Лисицына");
+    await events.selectOptions(screen.getByTestId("permission-service-select"), "Учёт");
+    expect(screen.getByRole("combobox", { name: "Срок действия" })).toHaveDisplayValue(
+      "Не выбрано",
+    );
+    expect(screen.getByTestId("permission-add")).toBeDisabled();
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
+    await events.selectOptions(
+      screen.getByRole("combobox", { name: "Срок действия" }),
+      "Бессрочно",
+    );
+    await events.click(screen.getByTestId("permission-add"));
+    await pickAccess("Вера Лисицына", "Учёт");
+    expect(screen.getByTestId("access-result")).toHaveTextContent("Доступ есть");
+  });
   it.each([
     ["permission-starts-at", "последнюю"],
     ["permission-expires-at", "первую"],
@@ -68,6 +209,12 @@ describe("редактирование разрешений", () => {
         "2027-12-07 — 2027-12-07 UTC",
       );
       expect(screen.getByTestId("permission-item-p6")).toHaveTextContent("Действует");
+      await pickAccess("Вера Лисицына", "Учёт");
+      fireEvent.change(screen.getByTestId("evaluation-time"), { target: { value: "2027-12-07" } });
+      expect(screen.getByTestId("access-result")).toHaveTextContent("Доступ есть");
+      fireEvent.change(screen.getByTestId("evaluation-time"), { target: { value: "2027-12-08" } });
+      expect(screen.getByTestId("access-result")).toHaveTextContent("Доступа нет");
+      expect(screen.getByTestId("inactive-access-sources")).toHaveTextContent("#p6");
 
       vi.setSystemTime(new Date("2027-12-08T00:00:00Z"));
       await events.click(screen.getByRole("button", { name: "Проверить сейчас" }));
@@ -78,9 +225,45 @@ describe("редактирование разрешений", () => {
       await events.click(screen.getByTestId("permission-add"));
       expect(screen.getByTestId("permission-item-p6")).toHaveTextContent("Разрешение истекло");
       expect(screen.getByTestId("permission-item-p7")).toHaveTextContent("Действует");
+      const href = screen.getByTestId("export-link").getAttribute("href") ?? "";
+      const exported = decodeURIComponent(href).split("charset=utf-8,")[1];
+      expect(localStorage.getItem(STORAGE_KEY)).toBe(exported);
+      expect(JSON.parse(exported).permissions.slice(-2)).toEqual([
+        {
+          id: "p6",
+          subject: {
+            type: subject.startsWith("Группа") ? "group" : "user",
+            id: subject.startsWith("Группа") ? "development" : "vera",
+          },
+          serviceId: "ledger",
+          validity: {
+            kind: "period",
+            startsAt: "2027-12-07T00:00:00.000Z",
+            endsAt: "2027-12-08T00:00:00.000Z",
+          },
+        },
+        {
+          id: "p7",
+          subject: {
+            type: subject.startsWith("Группа") ? "group" : "user",
+            id: subject.startsWith("Группа") ? "development" : "vera",
+          },
+          serviceId: "ledger",
+          validity: {
+            kind: "period",
+            startsAt: "2027-12-08T00:00:00.000Z",
+            endsAt: "2027-12-09T00:00:00.000Z",
+          },
+        },
+      ]);
       await events.click(screen.getByTestId("permission-remove-p6"));
       expect(screen.queryByTestId("permission-item-p6")).not.toBeInTheDocument();
       expect(screen.getByTestId("permission-item-p7")).toHaveTextContent(subject);
+      expect(screen.getByTestId("access-result")).toHaveTextContent("Доступ есть");
+      expect(screen.queryByTestId("inactive-access-sources")).not.toBeInTheDocument();
+      expect(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "{}").permissions).toEqual(
+        JSON.parse(exported).permissions.filter(({ id }: { id: string }) => id !== "p6"),
+      );
     },
   );
 
@@ -92,22 +275,35 @@ describe("редактирование разрешений", () => {
     expect(screen.getByTestId("permission-item-p3")).toHaveTextContent("Репозиторий");
   });
 
-  it("добавляет разрешение, и расчёт сразу его учитывает", async () => {
-    renderApp();
-    const events = userEvent.setup();
-    await events.selectOptions(screen.getByTestId("permission-subject-select"), "Вера Лисицына");
-    await events.selectOptions(screen.getByTestId("permission-service-select"), "Учёт");
-    await events.click(screen.getByTestId("permission-add"));
-    await pickAccess("Вера Лисицына", "Учёт");
+  it.each(["Вера Лисицына", "Группа «Разработка»"])(
+    "выдаёт бессрочный доступ: %s",
+    async (subject) => {
+      renderApp();
+      const events = userEvent.setup();
+      await events.selectOptions(screen.getByTestId("permission-subject-select"), subject);
+      await events.selectOptions(screen.getByTestId("permission-service-select"), "Учёт");
+      await events.selectOptions(
+        screen.getByRole("combobox", { name: "Срок действия" }),
+        "Бессрочно",
+      );
+      await events.click(screen.getByTestId("permission-add"));
+      await pickAccess("Вера Лисицына", "Учёт");
 
-    expect(screen.getByTestId("access-result")).toHaveTextContent("Доступ есть");
-  });
+      expect(screen.getByTestId("access-result")).toHaveTextContent("Доступ есть");
+      expect(screen.getByTestId("permission-item-p6")).toHaveTextContent(subject);
+      expect(screen.getByTestId("permission-item-p6")).toHaveTextContent("Бессрочно");
+    },
+  );
 
   it("сообщает о повторной выдаче и не создаёт дубль", async () => {
     renderApp();
     const events = userEvent.setup();
     await events.selectOptions(screen.getByTestId("permission-subject-select"), "Анна Белова");
     await events.selectOptions(screen.getByTestId("permission-service-select"), "Учёт");
+    await events.selectOptions(
+      screen.getByRole("combobox", { name: "Срок действия" }),
+      "Бессрочно",
+    );
     await events.click(screen.getByTestId("permission-add"));
 
     expect(screen.getByTestId("permission-message")).toHaveTextContent("уже выдано");
@@ -178,6 +374,54 @@ describe("импорт конфигурации", () => {
 });
 
 describe("экспорт конфигурации", () => {
+  it("выдаёт, проверяет, экспортирует, импортирует и перезапускается без сетевых обращений", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2030-01-01T12:00:00Z"));
+    const fetch = vi.fn<typeof globalThis.fetch>();
+    const socket = vi.fn<(...args: ConstructorParameters<typeof WebSocket>) => WebSocket>();
+    const beacon = vi.fn<typeof navigator.sendBeacon>();
+    vi.stubGlobal("fetch", fetch);
+    vi.stubGlobal("WebSocket", socket);
+    const xhr = vi.spyOn(XMLHttpRequest.prototype, "open");
+    const descriptor = Object.getOwnPropertyDescriptor(navigator, "sendBeacon");
+    Object.defineProperty(navigator, "sendBeacon", { configurable: true, value: beacon });
+    try {
+      const first = renderApp();
+      const events = await selectPeriod("Вера Лисицына");
+      for (const field of ["permission-starts-at", "permission-expires-at"])
+        fireEvent.change(screen.getByTestId(field), { target: { value: "2040-12-31" } });
+      await events.click(screen.getByTestId("permission-add"));
+      await pickAccess("Вера Лисицына", "Учёт");
+      fireEvent.change(screen.getByTestId("evaluation-time"), { target: { value: "2040-12-31" } });
+      expect(screen.getByTestId("access-result")).toHaveTextContent("Доступ есть");
+      await events.click(screen.getByRole("button", { name: "Проверить сейчас" }));
+      const href = screen.getByTestId("export-link").getAttribute("href") ?? "";
+      expect(href).toMatch(/^data:application\/json;charset=utf-8,/);
+      expect(screen.getByTestId("export-link")).toHaveAttribute(
+        "download",
+        "access-policy-config.json",
+      );
+      const exported = decodeURIComponent(href).split("charset=utf-8,")[1];
+      expect(localStorage.getItem(STORAGE_KEY)).toBe(exported);
+      await events.click(screen.getByTestId("permission-remove-p6"));
+      await upload(exported);
+      await screen.findByTestId("import-status");
+      first.unmount();
+      renderApp();
+      await pickAccess("Вера Лисицына", "Учёт");
+      fireEvent.change(screen.getByTestId("evaluation-time"), { target: { value: "2040-12-31" } });
+      expect(screen.getByTestId("access-result")).toHaveTextContent("Доступ есть");
+      expect(screen.getByTestId("permission-item-p6")).toHaveTextContent(
+        "2040-12-31 — 2040-12-31 UTC",
+      );
+      expect(localStorage.getItem(STORAGE_KEY)).toBe(exported);
+      for (const requests of [fetch, xhr, beacon, socket]) expect(requests).not.toHaveBeenCalled();
+    } finally {
+      xhr.mockRestore();
+      if (descriptor) Object.defineProperty(navigator, "sendBeacon", descriptor);
+      else Reflect.deleteProperty(navigator, "sendBeacon");
+    }
+  });
   it("отдаёт текущую конфигурацию для скачивания в формате файла импорта", async () => {
     renderApp();
     await userEvent.setup().click(screen.getByTestId("permission-remove-p5"));

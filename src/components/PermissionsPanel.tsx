@@ -47,14 +47,14 @@ export const PermissionsPanel = ({ config, rows, onGrant, onRevoke }: Props) => 
   const [subjectValue, setSubjectValue] = useState("");
   const [serviceId, setServiceId] = useState("");
   const [message, setMessage] = useState("");
-  const [mode, setMode] = useState<PermissionRequest["kind"]>("permanent");
+  const [mode, setMode] = useState<PermissionRequest["kind"] | "">("");
   const [firstDay, setFirstDay] = useState("");
   const [lastDay, setLastDay] = useState("");
 
   const subject = toSubject(subjectValue);
 
   const grant = () => {
-    if (!subject || !serviceId) {
+    if (!subject || !serviceId || !mode) {
       return;
     }
     const result = onGrant(
@@ -114,9 +114,16 @@ export const PermissionsPanel = ({ config, rows, onGrant, onRevoke }: Props) => 
             label="Срок действия"
             value={mode}
             onChange={(event) =>
-              setMode(event.currentTarget.value === "period" ? "period" : "permanent")
+              setMode(
+                event.currentTarget.value === "period"
+                  ? "period"
+                  : event.currentTarget.value === "permanent"
+                    ? "permanent"
+                    : "",
+              )
             }
             data={[
+              { value: "", label: "Не выбрано" },
               { value: "permanent", label: "Бессрочно" },
               { value: "period", label: "На период" },
             ]}
@@ -149,7 +156,11 @@ export const PermissionsPanel = ({ config, rows, onGrant, onRevoke }: Props) => 
               ...config.services.map((service) => ({ value: service.id, label: service.name })),
             ]}
           />
-          <Button data-testid="permission-add" disabled={!subject || !serviceId} onClick={grant}>
+          <Button
+            data-testid="permission-add"
+            disabled={!subject || !serviceId || !mode}
+            onClick={grant}
+          >
             Выдать
           </Button>
         </Group>

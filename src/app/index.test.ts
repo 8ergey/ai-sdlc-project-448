@@ -1,7 +1,7 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useSimulator } from ".";
-import type { Config } from ".";
+import type { Config, PermissionRequest } from ".";
 import { exportConfig } from "./config-file";
 import { seedConfig } from "./seed";
 import { STORAGE_KEY } from "./storage";
@@ -38,9 +38,37 @@ const clock = (iso: string) => vi.setSystemTime(new Date(iso));
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
 describe("часы симулятора", () => {
+  it.each([
+    ["", "", "первую и последнюю"],
+    ["", "2027-12-09", "первую"],
+    ["2027-12-09", "", "последнюю"],
+    ["2027-02-29", "2027-12-09", "Первая дата"],
+    ["2027-12-08", "2027-02-29", "Последняя дата"],
+    ["2027-12-08", "2028-04-31", "Последняя дата"],
+    ["2027-12-09", "2027-12-08", "раньше"],
+    ["2027-12-07", "2027-12-07", "истёк"],
+    ["275760-09-13", "275760-09-13", "нельзя сохранить следующую"],
+  ])("отказ выдачи %s — %s сохраняет конфигурацию и хранилище", (firstDay, lastDay, reason) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    clock("2027-12-08T12:00:00Z");
+    const previous = exportConfig(seedConfig);
+    localStorage.setItem(STORAGE_KEY, previous);
+    const { workspace } = renderSimulator();
+    const request: PermissionRequest = { kind: "period", firstDay, lastDay };
+    act(() =>
+      expect(workspace().grantPermission({ type: "user", id: "vera" }, "ledger", request)).toEqual({
+        ok: false,
+        message: expect.stringContaining(reason),
+      }),
+    );
+    expect(workspace().config).toEqual(seedConfig);
+    expect(workspace().exportJson()).toBe(previous);
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(previous);
+  });
   it("перечитывает часы вперёд и назад при проверке сейчас", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     clock("2027-12-13T23:59:59.999Z");
@@ -91,6 +119,127 @@ describe("часы симулятора", () => {
 });
 
 describe("преобразование и восстановление конфигурации", () => {
+  it("переносит истёкшие пересекающиеся периоды между зонами и повторным запуском без изменения доступа", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    clock("2027-12-08T12:00:00Z");
+    vi.stubEnv("TZ", "Europe/Berlin");
+    expect(new Date().getTimezoneOffset()).toBe(-60);
+    const expired: Config = {
+      ...seedConfig,
+      permissions: [
+        {
+          ...seedConfig.permissions[0],
+          validity: {
+            kind: "period",
+            startsAt: "2000-02-28T00:00:00.000Z",
+            endsAt: "2000-03-01T00:00:00.000Z",
+          },
+        },
+        {
+          ...seedConfig.permissions[0],
+          id: "overlap",
+          validity: {
+            kind: "period",
+            startsAt: "2000-02-29T00:00:00.000Z",
+            endsAt: "2000-03-02T00:00:00.000Z",
+          },
+        },
+      ],
+    };
+    localStorage.setItem(STORAGE_KEY, exportConfig(expired));
+    const first = renderSimulator();
+    const atPresent = first.workspace().checkAccess("anna", "ledger");
+    expect(atPresent).toEqual({
+      granted: false,
+      sources: [],
+      inactiveSources: [
+        { kind: "direct", permissionId: "p1", reason: "expired" },
+        { kind: "direct", permissionId: "overlap", reason: "expired" },
+      ],
+    });
+    act(() => first.workspace().selectEvaluationDay("2000-02-29"));
+    const atPast = first.workspace().checkAccess("anna", "ledger");
+    expect(atPast).toEqual({
+      granted: true,
+      sources: [
+        { kind: "direct", permissionId: "p1" },
+        { kind: "direct", permissionId: "overlap" },
+      ],
+      inactiveSources: [],
+    });
+    const text = first.workspace().exportJson();
+    first.unmount();
+    vi.stubEnv("TZ", "America/New_York");
+    expect(new Date().getTimezoneOffset()).toBe(300);
+    localStorage.setItem(STORAGE_KEY, exportConfig(seedConfig));
+    const receiving = renderSimulator();
+    expect(receiving.workspace().checkAccess("anna", "ledger").granted).toBe(true);
+    act(() => expect(receiving.result.current.importJson(text)).toEqual({ status: "applied" }));
+    expect(receiving.workspace().checkAccess("anna", "ledger")).toEqual(atPresent);
+    act(() => receiving.workspace().selectEvaluationDay("2000-02-29"));
+    expect(receiving.workspace().checkAccess("anna", "ledger")).toEqual(atPast);
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(text);
+    receiving.unmount();
+    const restarted = renderSimulator();
+    expect(restarted.workspace().checkAccess("anna", "ledger")).toEqual(atPresent);
+    act(() => restarted.workspace().selectEvaluationDay("2000-02-29"));
+    expect(restarted.workspace().checkAccess("anna", "ledger")).toEqual(atPast);
+    expect(restarted.workspace().config).toEqual(expired);
+    expect(restarted.workspace().exportJson()).toBe(text);
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(text);
+  });
+  it("импорт пустого v2 очищает все четыре списка и сохранённый снимок", () => {
+    localStorage.setItem(STORAGE_KEY, exportConfig(seedConfig));
+    const { result, workspace, unmount } = renderSimulator();
+    const empty = { users: [], groups: [], services: [], permissions: [] };
+    const text = exportConfig(empty);
+    act(() => expect(result.current.importJson(text)).toEqual({ status: "applied" }));
+    expect(workspace().config).toEqual(empty);
+    expect(workspace().exportJson()).toBe(text);
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(text);
+    unmount();
+    expect(renderSimulator().workspace().config).toEqual(empty);
+  });
+
+  it("восстанавливается импортом после исключения чтения хранилища", () => {
+    const previous = exportConfig(seedConfig);
+    localStorage.setItem(STORAGE_KEY, previous);
+    const get = vi.spyOn(Storage.prototype, "getItem").mockImplementationOnce(() => {
+      throw new Error("denied");
+    });
+    const { result, workspace, unmount } = renderSimulator();
+    expect(get).toHaveBeenCalledWith(STORAGE_KEY);
+    expect(result.current.workspace).toBeNull();
+    expect(result.current.startupErrors).toEqual(["Не удалось прочитать локальное хранилище"]);
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(previous);
+    act(() =>
+      expect(result.current.importJson(exportConfig(timedConfig))).toEqual({ status: "applied" }),
+    );
+    expect(workspace().config).toEqual(timedConfig);
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(exportConfig(timedConfig));
+    unmount();
+    expect(renderSimulator().workspace().config).toEqual(timedConfig);
+  });
+
+  it.each([undefined, null, {}, { kind: null }, { kind: "" }, { kind: "temporary" }])(
+    "отказ импорта неверного режима %j сохраняет вкладку и хранилище",
+    (validity) => {
+      const previous = exportConfig(seedConfig);
+      localStorage.setItem(STORAGE_KEY, previous);
+      const { result, workspace } = renderSimulator();
+      const file = JSON.parse(previous);
+      file.permissions[0].validity = validity;
+      act(() =>
+        expect(result.current.importJson(JSON.stringify(file))).toEqual({
+          status: "error",
+          errors: [expect.stringMatching(/^permissions\[0\].*validity.kind/)],
+        }),
+      );
+      expect(workspace().config).toEqual(seedConfig);
+      expect(workspace().exportJson()).toBe(previous);
+      expect(localStorage.getItem(STORAGE_KEY)).toBe(previous);
+    },
+  );
   const permissions = seedConfig.permissions
     .slice(0, 2)
     .map(({ id, subject, serviceId }) => ({ id, subject, serviceId }));

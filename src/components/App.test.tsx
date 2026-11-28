@@ -130,6 +130,30 @@ describe("преобразование и восстановление на эк
 });
 
 describe("экран расчёта доступа", () => {
+  it("отказывает с двумя причинами истечения и не использует посторонние разрешения", async () => {
+    localStorage.setItem(
+      STORAGE_KEY,
+      exportConfig({
+        ...seedConfig,
+        permissions: [
+          { ...seedConfig.permissions[0], validity: groupPeriod.validity },
+          groupPeriod,
+          ...seedConfig.permissions.slice(2),
+          { ...seedConfig.permissions[4], id: "outsider", serviceId: "ledger" },
+        ],
+      }),
+    );
+    renderApp();
+    await pick("Анна Белова", "Учёт");
+    evaluateOn("2027-12-14");
+    expect(screen.getByTestId("access-result")).toHaveTextContent("Доступа нет");
+    expect(screen.queryByTestId("access-sources")).not.toBeInTheDocument();
+    const reasons = within(screen.getByTestId("inactive-access-sources"));
+    expect(reasons.getAllByText(/Разрешение истекло/)).toHaveLength(2);
+    expect(reasons.getByText(/Прямое разрешение.*p1/)).toBeInTheDocument();
+    expect(reasons.getByText(/Бухгалтерия.*p2/)).toBeInTheDocument();
+    expect(reasons.queryByText(/p3|p4|p5|outsider/)).not.toBeInTheDocument();
+  });
   it("проверяет групповой период по дню UTC и возвращается к часам устройства", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2027-12-06T23:59:59.999Z"));
@@ -151,8 +175,11 @@ describe("экран расчёта доступа", () => {
 
     const events = userEvent.setup();
     const now = screen.getByRole("button", { name: "Проверить сейчас" });
+    evaluateOn("2027-12-07");
+    expect(screen.getByTestId("access-result")).toHaveTextContent("Доступ есть");
     await events.click(now);
     expect(screen.getByTestId("evaluation-time")).toHaveValue("");
+    expect(screen.getByTestId("access-result")).toHaveTextContent("Доступа нет");
     expect(screen.getByTestId("inactive-access-sources")).toHaveTextContent("Ещё не действует");
     vi.setSystemTime(new Date("2027-12-13T23:59:59.999Z"));
     await events.click(now);

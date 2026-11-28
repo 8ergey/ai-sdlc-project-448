@@ -1,14 +1,9 @@
 import type { Config } from "../domain/model";
 import { exportConfig, parseConfigFile } from "./config-file";
-import type { LegacyConfig } from "./config-file";
+import type { ConfigLoad } from ".";
 import { seedConfig } from "./seed";
 
 export const STORAGE_KEY = "access-policy-simulator:config";
-
-export type ConfigLoad =
-  | { status: "empty" | "ready"; config: Config }
-  | { status: "legacy"; legacy: LegacyConfig }
-  | { status: "error"; errors: string[] };
 
 export const loadConfig = (storage?: Storage): ConfigLoad => {
   let saved: string | null;

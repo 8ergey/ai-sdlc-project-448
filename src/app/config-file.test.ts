@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { CONFIG_VERSION, convertLegacyConfig, exportConfig, parseConfigFile } from "./config-file";
 import { seedConfig } from "./seed";
+// Неизменённые parser/model из main 89e89bc143215c6051a13497a6c741701dc6b19f.
+// Fixture хранится в репозитории: проверка работает и в shallow checkout без main.
+import { parseConfigFile as parseV1 } from "../../tests/fixtures/config-v1/app/config-file";
 
 const parseWith = (change: (file: Record<string, any>) => void) => {
   const file = JSON.parse(exportConfig(seedConfig));
@@ -11,6 +14,34 @@ const parseWith = (change: (file: Record<string, any>) => void) => {
 const errorsOf = (result: ReturnType<typeof parseConfigFile>) => (result.ok ? [] : result.errors);
 
 describe("формат v1", () => {
+  it("прежний неизменённый парсер читает v1 и отклоняет экспорт временного разрешения v2", () => {
+    const old = {
+      ...seedConfig,
+      permissions: seedConfig.permissions.map(({ id, subject, serviceId }) => ({
+        id,
+        subject,
+        serviceId,
+      })),
+    };
+    expect(parseV1(JSON.stringify({ version: 1, ...old }))).toEqual({ ok: true, config: old });
+    const temporary = {
+      ...seedConfig,
+      permissions: [
+        {
+          ...seedConfig.permissions[0],
+          validity: {
+            kind: "period" as const,
+            startsAt: "2028-02-29T00:00:00.000Z",
+            endsAt: "2028-03-01T00:00:00.000Z",
+          },
+        },
+      ],
+    };
+    expect(parseV1(exportConfig(temporary))).toEqual({
+      ok: false,
+      errors: ["Версия формата 2 новее поддерживаемой 1"],
+    });
+  });
   const legacy = {
     ...seedConfig,
     permissions: [
@@ -86,6 +117,8 @@ describe("экспорт и импорт конфигурации", () => {
   it.each([
     ["отсутствующий режим", undefined],
     ["null вместо режима", null],
+    ["объект без kind", {}],
+    ["kind равен null", { kind: null }],
     ["пустой режим", { kind: "" }],
     ["неизвестный режим", { kind: "temporary" }],
     ["отсутствующий конец", { kind: "period", startsAt: "2028-02-29T00:00:00.000Z" }],
@@ -95,6 +128,7 @@ describe("экспорт и импорт конфигурации", () => {
       "2027-02-29T00:00:00.000Z",
       "2028-02-29T01:00:00.000Z",
       "2028-03-01T00:00:00.000Z",
+      "2028-03-02T00:00:00.000Z",
     ].map((startsAt): [string, unknown] => [
       startsAt,
       { kind: "period", startsAt, endsAt: "2028-03-01T00:00:00.000Z" },
@@ -103,6 +137,27 @@ describe("экспорт и импорт конфигурации", () => {
     const result = parseWith((file) => (file.permissions[0].validity = validity));
 
     expect(errorsOf(result)).toEqual([expect.stringMatching(/^permissions\[0\].+/)]);
+  });
+
+  it("принимает точную полночь UTC високосного дня в корректном периоде", () => {
+    const validity = {
+      kind: "period",
+      startsAt: "2028-02-29T00:00:00.000Z",
+      endsAt: "2028-03-01T00:00:00.000Z",
+    };
+    expect(
+      parseWith((file) => {
+        file.permissions[0].validity = validity;
+      }),
+    ).toEqual({
+      ok: true,
+      config: {
+        ...seedConfig,
+        permissions: seedConfig.permissions.map((permission, index) =>
+          index === 0 ? { ...permission, validity } : permission,
+        ),
+      },
+    });
   });
 
   it("возвращает ту же конфигурацию после экспорта и импорта", () => {
