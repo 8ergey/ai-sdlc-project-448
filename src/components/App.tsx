@@ -16,23 +16,45 @@ const describeSource = (source: AccessSource, config: Config): string => {
 export const App = () => {
   const { config, checkAccess, grantPermission, revokePermission, exportJson, importJson } =
     useSimulator();
+  const [groupId, setGroupId] = useState("");
   const [userId, setUserId] = useState("");
   const [serviceId, setServiceId] = useState("");
 
-  const result = userId && serviceId ? checkAccess(userId, serviceId) : null;
+  const visibleGroupId = config.groups.some((group) => group.id === groupId) ? groupId : "";
+  const employees = visibleGroupId
+    ? config.users.filter((user) => user.groupIds.includes(visibleGroupId))
+    : config.users;
+  const visibleUserId = employees.some((user) => user.id === userId) ? userId : "";
+
+  if (groupId !== visibleGroupId) {
+    setGroupId(visibleGroupId);
+  }
+  if (userId !== visibleUserId) {
+    setUserId(visibleUserId);
+  }
+  const result = visibleUserId && serviceId ? checkAccess(visibleUserId, serviceId) : null;
 
   return (
     <Container size="sm" py="xl">
       <Stack gap="md">
         <Title order={1}>Симулятор политик доступа</Title>
         <NativeSelect
+          label="Группа"
+          value={visibleGroupId}
+          onChange={(event) => setGroupId(event.currentTarget.value)}
+          data={[
+            { value: "", label: "Все группы" },
+            ...config.groups.map((group) => ({ value: group.id, label: group.name })),
+          ]}
+        />
+        <NativeSelect
           label="Сотрудник"
           data-testid="user-select"
-          value={userId}
+          value={visibleUserId}
           onChange={(event) => setUserId(event.currentTarget.value)}
           data={[
             { value: "", label: "Не выбран" },
-            ...config.users.map((user) => ({ value: user.id, label: user.name })),
+            ...employees.map((user) => ({ value: user.id, label: user.name })),
           ]}
         />
         <NativeSelect
