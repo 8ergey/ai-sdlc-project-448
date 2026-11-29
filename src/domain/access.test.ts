@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { calculateAccess } from "./access";
+import { calculateAccess, evaluateValidity } from "./access";
 import type { Config } from "./model";
 
 const config: Config = {
@@ -228,3 +228,87 @@ describe("calculateAccess", () => {
     expect(early).toEqual(late);
   });
 });
+
+describe("досрочный отзыв", () => {
+  const permission = {
+    ...config.permissions[3],
+    validity: {
+      kind: "period" as const,
+      startsAt: "2026-03-01T00:00:00.000Z",
+      endsAt: "2026-03-04T00:00:00.000Z",
+    },
+    revokedAt: "2026-03-01T09:00:12.345Z",
+  };
+  it("считает статус по явному моменту, сохраняет период и не читает часы", () => {
+    const before = structuredClone(permission);
+    const moments = [
+      "2026-02-28T23:59:59.999Z",
+      permission.validity.startsAt,
+      "2026-03-01T09:00:12.344Z",
+      permission.revokedAt,
+      "2026-03-05T00:00:00.000Z",
+    ].map((iso) => new Date(iso));
+    const date = vi.spyOn(globalThis, "Date").mockImplementation(() => {
+      throw new Error("часы не разрешены");
+    });
+    try {
+      expect(moments.map((at) => evaluateValidity(permission, at))).toEqual([
+        "upcoming",
+        "active",
+        "active",
+        "revoked",
+        "revoked",
+      ]);
+      expect(permission).toEqual(before);
+    } finally {
+      date.mockRestore();
+    }
+  });
+});
+
+it.each(["user", "group"] as const)(
+  "отзыв %s сохраняет независимые источники и порядок",
+  (type) => {
+    const revoked = {
+      ...config.permissions[3],
+      subject: { type, id: type === "user" ? "anna" : "accounting" },
+      validity: {
+        kind: "period" as const,
+        startsAt: "2026-03-01T00:00:00.000Z",
+        endsAt: "2026-03-04T00:00:00.000Z",
+      },
+      revokedAt: "2026-03-01T09:00:00.000Z",
+    };
+    const snapshot = {
+      ...config,
+      permissions: [config.permissions[2], revoked, { ...config.permissions[3], id: "second" }],
+    };
+    const check = (iso: string) =>
+      calculateAccess(snapshot, { userId: "anna", serviceId: "mail", at: new Date(iso) });
+    expect(check("2026-03-01T08:59:59.999Z").sources).toHaveLength(3);
+    expect(check(revoked.revokedAt)).toEqual({
+      granted: true,
+      sources: [
+        { kind: "direct", permissionId: "second" },
+        { kind: "group", permissionId: "p3", groupId: "support" },
+      ],
+      inactiveSources: [
+        type === "user"
+          ? { kind: "direct", permissionId: "p4", reason: "revoked" }
+          : { kind: "group", permissionId: "p4", groupId: "accounting", reason: "revoked" },
+      ],
+    });
+    const empty = {
+      ...snapshot,
+      permissions: [{ ...revoked, revokedAt: revoked.validity.startsAt }],
+    };
+    for (const iso of [
+      "2026-02-28T23:59:59.999Z",
+      revoked.validity.startsAt,
+      "2026-03-02T00:00:00.000Z",
+    ])
+      expect(
+        calculateAccess(empty, { userId: "anna", serviceId: "mail", at: new Date(iso) }).granted,
+      ).toBe(false);
+  },
+);

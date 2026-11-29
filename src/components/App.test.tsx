@@ -38,7 +38,7 @@ const groupPeriod: Config["permissions"][number] = {
 };
 
 const evaluateOn = (day: string) =>
-  fireEvent.change(screen.getByTestId("evaluation-time"), { target: { value: day } });
+  fireEvent.change(screen.getByTestId("evaluation-time"), { target: { value: `${day}T00:00` } });
 
 const upload = (text: string) =>
   userEvent
@@ -92,7 +92,7 @@ describe("преобразование и восстановление на эк
     expect(screen.getByTestId("access-result")).toHaveTextContent("Доступ есть");
   });
 
-  it("ожидает подтверждения сохранённого v1 и затем открывает v2", async () => {
+  it("ожидает подтверждения сохранённого v1 и затем открывает v3", async () => {
     localStorage.setItem(STORAGE_KEY, legacy);
     renderApp();
     const confirm = screen.getByTestId("migration-confirmation");
@@ -411,4 +411,106 @@ describe("фильтр сотрудников по группе", () => {
     expect(screen.getByTestId("access-result")).toHaveTextContent("Выберите сотрудника и сервис");
     expect(screen.queryByTestId("access-sources")).not.toBeInTheDocument();
   });
+});
+it("точная проверка UTC не меняет текущий статус списка и возвращается к часам", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2027-12-14T00:00:00Z"));
+  localStorage.setItem(STORAGE_KEY, exportConfig({ ...seedConfig, permissions: [groupPeriod] }));
+  renderApp();
+  await pick("Анна Белова", "Учёт");
+  const input = screen.getByTestId("evaluation-time");
+  expect(input).toHaveAttribute("type", "datetime-local");
+  expect(screen.getByLabelText("Время проверки (UTC)")).toBe(input);
+  fireEvent.change(input, { target: { value: "2027-12-10T09:00" } });
+  expect(input).toHaveValue("2027-12-10T09:00");
+  expect(screen.getByTestId("access-result")).toHaveTextContent("Доступ есть");
+  expect(screen.getByTestId("permission-item-p2")).toHaveTextContent("Разрешение истекло");
+  await userEvent.setup().click(screen.getByRole("button", { name: "Проверить сейчас" }));
+  expect(input).toHaveValue("");
+  expect(screen.getByTestId("access-result")).toHaveTextContent("Доступа нет");
+});
+it.each(["direct", "group"])(
+  "сохраняет прошлый доступ после отзыва %s и показывает причину на границе",
+  async (kind) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2027-12-09T12:00:00Z"));
+    const permission = {
+      ...groupPeriod,
+      ...(kind === "direct" ? { id: "p1", subject: { type: "user" as const, id: "anna" } } : {}),
+    };
+    localStorage.setItem(STORAGE_KEY, exportConfig({ ...seedConfig, permissions: [permission] }));
+    renderApp();
+    await pick("Анна Белова", "Учёт");
+    fireEvent.change(screen.getByTestId("permission-revoked-at"), {
+      target: { value: "2027-12-10T09:00" },
+    });
+    await userEvent.setup().click(screen.getByTestId(`permission-revoke-${permission.id}`));
+    const row = screen.getByTestId(`permission-item-${permission.id}`);
+    expect(row).toHaveTextContent("2027-12-07 — 2027-12-13 UTC");
+    expect(row).toHaveTextContent("Действует");
+    expect(row).toHaveTextContent("Запланирован отзыв");
+    expect(row).toHaveTextContent("2027-12-10T09:00:00.000Z");
+    vi.setSystemTime(new Date("2027-12-10T09:00:00Z"));
+    await userEvent.setup().click(screen.getByRole("button", { name: "Проверить сейчас" }));
+    expect(row).toHaveTextContent("Отозвано");
+    expect(screen.getByTestId("access-result")).toHaveTextContent("Доступа нет");
+    expect(screen.queryByTestId("access-sources")).not.toBeInTheDocument();
+    expect(screen.getByTestId("inactive-access-sources")).toHaveTextContent("Разрешение отозвано");
+    for (const moment of ["2027-12-10T08:59", "2027-12-10T09:00", "2027-12-15T00:00"]) {
+      fireEvent.change(screen.getByTestId("evaluation-time"), { target: { value: moment } });
+      expect(screen.getByTestId("access-result")).toHaveTextContent(
+        moment.endsWith("08:59") ? "Доступ есть" : "Доступа нет",
+      );
+      expect(row).toHaveTextContent("Отозвано");
+    }
+    expect(screen.getByTestId("inactive-access-sources")).toHaveTextContent("Разрешение отозвано");
+  },
+);
+it("отзыв прямой записи оставляет независимую группу и удаление убирает только выбранную строку", async () => {
+  localStorage.setItem(
+    STORAGE_KEY,
+    exportConfig({
+      ...seedConfig,
+      permissions: [
+        { ...seedConfig.permissions[0], validity: groupPeriod.validity },
+        seedConfig.permissions[1],
+      ],
+    }),
+  );
+  renderApp();
+  await pick("Анна Белова", "Учёт");
+  fireEvent.change(screen.getByTestId("evaluation-time"), {
+    target: { value: "2027-12-10T09:00" },
+  });
+  await userEvent.setup().click(screen.getByTestId("permission-revoke-p1"));
+  expect(screen.getByTestId("access-result")).toHaveTextContent("Доступ есть");
+  expect(screen.getByTestId("access-sources")).toHaveTextContent("Бухгалтерия");
+  expect(screen.getByTestId("access-sources")).not.toHaveTextContent("Прямое разрешение");
+  expect(screen.getByTestId("inactive-access-sources")).toHaveTextContent("Разрешение отозвано");
+  const groupBefore = JSON.parse(localStorage.getItem(STORAGE_KEY)!).permissions[1];
+  await userEvent.setup().click(screen.getByTestId("permission-remove-p1"));
+  expect(screen.queryByTestId("permission-item-p1")).not.toBeInTheDocument();
+  expect(screen.getByTestId("access-result")).toHaveTextContent("Доступ есть");
+  expect(screen.queryByTestId("inactive-access-sources")).not.toBeInTheDocument();
+  expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!).permissions).toEqual([groupBefore]);
+});
+it("импорт v1 требует прежнее подтверждение и создаёт бессрочные строки без кнопок отзыва", async () => {
+  renderApp();
+  const file = JSON.stringify({
+    version: 1,
+    ...seedConfig,
+    permissions: seedConfig.permissions
+      .slice(0, 2)
+      .map((p) => ({ ...p, revokedAt: "2027-12-10T09:00:00.000Z" })),
+  });
+  await upload(file);
+  const confirm = await screen.findByTestId("migration-confirmation");
+  expect(screen.getAllByTestId(/^permission-item-/)).toHaveLength(5);
+  await userEvent.setup().click(within(confirm).getByRole("button", { name: "Преобразовать" }));
+  expect(await screen.findByTestId("import-status")).toHaveTextContent(/^Конфигурация заменена$/);
+  expect(screen.getAllByTestId(/^permission-item-/)).toHaveLength(2);
+  expect(screen.queryAllByTestId(/^permission-revoke-/)).toHaveLength(0);
+  for (const id of ["p1", "p2"])
+    expect(screen.getByTestId(`permission-item-${id}`)).toHaveTextContent("Бессрочно");
+  expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!).version).toBe(3);
 });

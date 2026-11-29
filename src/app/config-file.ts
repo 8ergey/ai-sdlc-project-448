@@ -1,13 +1,14 @@
 import type { Config, Group, Permission, Service, User } from "../domain/model";
 import type { LegacyConfig, ParseResult } from ".";
 import { isUtcMidnight } from "./utc-days";
+import { isUtcTimestamp } from "./utc-time";
 // Идентификаторы внутри списка уникальны. Разрешения и участие в группах ссылаются на
 // существующие записи, иначе файл отвергается целиком. Неизвестные поля игнорируются: новые
 // поля добавляются как необязательные, версия растёт только при несовместимой правке.
 
-export const CONFIG_VERSION = 2;
+export const CONFIG_VERSION = 3;
 
-type PermissionIdentity = Omit<Permission, "validity">;
+type PermissionIdentity = Omit<Permission, "validity" | "revokedAt">;
 type ConfigWithPermissions<P extends PermissionIdentity> = Omit<Config, "permissions"> & {
   permissions: P[];
 };
@@ -142,6 +143,25 @@ const readPermission = (item: Json, where: string, errors: string[]): Permission
   };
 };
 
+const readPermissionV3 = (item: Json, where: string, errors: string[]): Permission | null => {
+  const permission = readPermission(item, where, errors);
+  if (permission === null || !Object.hasOwn(item, "revokedAt")) return permission;
+  const { revokedAt } = item;
+  const { validity } = permission;
+  if (
+    validity.kind !== "period" ||
+    !isUtcTimestamp(revokedAt) ||
+    Date.parse(revokedAt) < Date.parse(validity.startsAt) ||
+    Date.parse(revokedAt) >= Date.parse(validity.endsAt)
+  ) {
+    errors.push(
+      `${where}: revokedAt должен быть каноническим UTC-моментом внутри временного периода`,
+    );
+    return null;
+  }
+  return { ...permission, revokedAt };
+};
+
 const checkReferences = (config: LegacyConfig, source: Json, errors: string[]): void => {
   const groups = new Set(config.groups.map(({ id }) => id));
   const users = new Set(config.users.map(({ id }) => id));
@@ -212,6 +232,9 @@ export const parseConfigFile = (text: string): ParseResult => {
     };
   }
   if (version === CONFIG_VERSION) {
+    return readConfig(root, readPermissionV3);
+  }
+  if (version === 2) {
     return readConfig(root, readPermission);
   }
   if (version === 1) {

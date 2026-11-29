@@ -108,3 +108,44 @@ describe("хранение конфигурации в браузере", () => 
     });
   });
 });
+it("сохраняет v3 под прежним ключом и восстанавливает точный отзыв", () => {
+  const storage = createStorage();
+  const config = {
+    ...seedConfig,
+    permissions: [
+      {
+        ...seedConfig.permissions[0],
+        validity: {
+          kind: "period" as const,
+          startsAt: "2026-03-01T00:00:00.000Z",
+          endsAt: "2026-03-04T00:00:00.000Z",
+        },
+        revokedAt: "2026-03-01T09:00:12.345Z",
+      },
+    ],
+  };
+  saveConfig(config, storage);
+  expect(JSON.parse(storage.getItem(STORAGE_KEY)!).version).toBe(3);
+  expect(loadConfig(storage)).toEqual({ status: "ready", config });
+});
+it("читает сохранённый v2 без переписывания и подтверждения", () => {
+  const storage = createStorage();
+  const text = JSON.stringify({ version: 2, ...seedConfig });
+  storage.setItem(STORAGE_KEY, text);
+  expect(loadConfig(storage)).toEqual({ status: "ready", config: seedConfig });
+  expect(storage.getItem(STORAGE_KEY)).toBe(text);
+});
+it("не переписывает v3 с повреждённым отзывом", () => {
+  const storage = createStorage();
+  const text = JSON.stringify({
+    version: 3,
+    ...seedConfig,
+    permissions: [{ ...seedConfig.permissions[0], revokedAt: "bad" }],
+  });
+  storage.setItem(STORAGE_KEY, text);
+  expect(loadConfig(storage)).toMatchObject({
+    status: "error",
+    errors: [expect.stringContaining("permissions[0]")],
+  });
+  expect(storage.getItem(STORAGE_KEY)).toBe(text);
+});

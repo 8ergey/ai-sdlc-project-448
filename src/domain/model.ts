@@ -15,6 +15,7 @@ export type Permission = {
   subject: Subject;
   serviceId: string;
   validity: PermissionValidity;
+  revokedAt?: string;
 };
 
 export type Config = {

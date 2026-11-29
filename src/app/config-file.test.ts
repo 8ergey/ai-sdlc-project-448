@@ -14,7 +14,7 @@ const parseWith = (change: (file: Record<string, any>) => void) => {
 const errorsOf = (result: ReturnType<typeof parseConfigFile>) => (result.ok ? [] : result.errors);
 
 describe("формат v1", () => {
-  it("прежний неизменённый парсер читает v1 и отклоняет экспорт временного разрешения v2", () => {
+  it("прежний неизменённый парсер читает v1 и отклоняет экспорт v3", () => {
     const old = {
       ...seedConfig,
       permissions: seedConfig.permissions.map(({ id, subject, serviceId }) => ({
@@ -39,7 +39,7 @@ describe("формат v1", () => {
     };
     expect(parseV1(exportConfig(temporary))).toEqual({
       ok: false,
-      errors: ["Версия формата 2 новее поддерживаемой 1"],
+      errors: ["Версия формата 3 новее поддерживаемой 1"],
     });
   });
   const legacy = {
@@ -62,7 +62,7 @@ describe("формат v1", () => {
       throw new Error("Ожидался проверенный снимок v1");
     }
     expect(JSON.parse(exportConfig(convertLegacyConfig(result.legacy)))).toEqual({
-      version: 2,
+      version: 3,
       ...legacy,
       permissions: legacy.permissions.map((permission) => ({
         ...permission,
@@ -88,7 +88,7 @@ describe("экспорт и импорт конфигурации", () => {
   it("пишет в файл целочисленную версию формата", () => {
     const file = JSON.parse(exportConfig(seedConfig));
 
-    expect(file.version).toBe(2);
+    expect(file.version).toBe(3);
     expect(Number.isInteger(file.version)).toBe(true);
   });
 
@@ -268,4 +268,112 @@ describe("проверка файла импорта", () => {
 
     expect(errorsOf(result)).toHaveLength(2);
   });
+});
+
+describe("JSON v3 с отзывом", () => {
+  const permission = {
+    ...seedConfig.permissions[0],
+    validity: {
+      kind: "period" as const,
+      startsAt: "2026-03-01T00:00:00.000Z",
+      endsAt: "2026-03-04T00:00:00.000Z",
+    },
+    revokedAt: "2026-03-01T09:00:12.345Z",
+  };
+  it("экспортирует v3 с точным отзывом и восстанавливает исходный период", () => {
+    const config = { ...seedConfig, permissions: [permission] };
+    expect(JSON.parse(exportConfig(config))).toEqual({ version: 3, ...config });
+    expect(parseConfigFile(exportConfig(config))).toEqual({ ok: true, config });
+  });
+});
+it.each([
+  null,
+  "",
+  12,
+  {},
+  "2026-03-01T09:00:00Z",
+  "2026-03-01T09:00:00.000+00:00",
+  "2026-02-29T09:00:00.000Z",
+  "2026-03-01T24:00:00.000Z",
+  "2026-02-28T23:59:59.999Z",
+  "2026-03-04T00:00:00.000Z",
+  "2026-03-05T00:00:00.000Z",
+])("атомарно отвергает неверный revokedAt %j с позицией записи", (revokedAt) => {
+  const result = parseWith((file) => {
+    file.permissions[1].validity = {
+      kind: "period",
+      startsAt: "2026-03-01T00:00:00.000Z",
+      endsAt: "2026-03-04T00:00:00.000Z",
+    };
+    file.permissions[1].revokedAt = revokedAt;
+  });
+  expect(result).toEqual({
+    ok: false,
+    errors: [expect.stringMatching(/^permissions\[1\].*revokedAt/)],
+  });
+});
+it("отвергает поле отзыва у бессрочного разрешения", () => {
+  expect(
+    parseWith((file) => {
+      file.permissions[0].revokedAt = "2026-03-01T09:00:00.000Z";
+    }),
+  ).toEqual({ ok: false, errors: [expect.stringMatching(/^permissions\[0\].*revokedAt/)] });
+});
+it.each([undefined, "2026-03-01T00:00:00.000Z", "2026-03-03T23:59:59.999Z"])(
+  "принимает отсутствие отзыва или допустимую границу %s",
+  (revokedAt) => {
+    const permission = {
+      ...seedConfig.permissions[0],
+      validity: {
+        kind: "period",
+        startsAt: "2026-03-01T00:00:00.000Z",
+        endsAt: "2026-03-04T00:00:00.000Z",
+      },
+      ...(revokedAt === undefined ? {} : { revokedAt }),
+    };
+    const config = { ...seedConfig, permissions: [permission] };
+    expect(parseConfigFile(JSON.stringify({ version: 3, ...config }))).toEqual({
+      ok: true,
+      config,
+    });
+  },
+);
+it("принимает канонический отзыв в расширенном году", () => {
+  const config = {
+    ...seedConfig,
+    permissions: [
+      {
+        ...seedConfig.permissions[0],
+        validity: {
+          kind: "period",
+          startsAt: "+010000-01-01T00:00:00.000Z",
+          endsAt: "+010000-01-02T00:00:00.000Z",
+        },
+        revokedAt: "+010000-01-01T09:00:12.345Z",
+      },
+    ],
+  };
+  expect(parseConfigFile(JSON.stringify({ version: 3, ...config }))).toEqual({ ok: true, config });
+});
+it("v2 читает прежние сроки и игнорирует неизвестный revokedAt без подтверждения", () => {
+  const config = {
+    ...seedConfig,
+    permissions: [
+      seedConfig.permissions[1],
+      {
+        ...seedConfig.permissions[0],
+        validity: {
+          kind: "period",
+          startsAt: "2026-03-01T00:00:00.000Z",
+          endsAt: "2026-03-04T00:00:00.000Z",
+        },
+      },
+    ],
+  };
+  const file = {
+    version: 2,
+    ...config,
+    permissions: config.permissions.map((p) => ({ ...p, revokedAt: "invalid" })),
+  };
+  expect(parseConfigFile(JSON.stringify(file))).toEqual({ ok: true, config });
 });

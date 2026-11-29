@@ -30,10 +30,11 @@ const AccessWorkspace = ({ workspace }: { workspace: NonNullable<Simulator["work
     config,
     checkAccess,
     grantPermission,
+    removePermission,
     revokePermission,
     permissionRows,
-    evaluationDay,
-    selectEvaluationDay,
+    evaluationTime,
+    selectEvaluationTime,
     checkNow,
     refreshClock,
   } = workspace;
@@ -97,11 +98,11 @@ const AccessWorkspace = ({ workspace }: { workspace: NonNullable<Simulator["work
       />
       <Group align="flex-end">
         <TextInput
-          type="date"
-          label="Дата проверки (UTC)"
+          type="datetime-local"
+          label="Время проверки (UTC)"
           data-testid="evaluation-time"
-          value={evaluationDay}
-          onChange={(event) => selectEvaluationDay(event.currentTarget.value)}
+          value={evaluationTime}
+          onChange={(event) => selectEvaluationTime(event.currentTarget.value)}
         />
         <Button variant="default" onClick={checkNow}>
           Проверить сейчас
@@ -127,7 +128,11 @@ const AccessWorkspace = ({ workspace }: { workspace: NonNullable<Simulator["work
             {result.inactiveSources.map((source) => (
               <List.Item key={source.permissionId}>
                 {describeSource(source, config)} (#{source.permissionId}) —{" "}
-                {source.reason === "expired" ? "Разрешение истекло" : "Ещё не действует"}
+                {source.reason === "revoked"
+                  ? "Разрешение отозвано"
+                  : source.reason === "expired"
+                    ? "Разрешение истекло"
+                    : "Ещё не действует"}
               </List.Item>
             ))}
           </List>
@@ -137,6 +142,7 @@ const AccessWorkspace = ({ workspace }: { workspace: NonNullable<Simulator["work
         config={config}
         rows={permissionRows}
         onGrant={grantPermission}
+        onRemove={removePermission}
         onRevoke={revokePermission}
       />
     </>
