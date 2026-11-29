@@ -1,5 +1,6 @@
 import { Button, Group, NativeSelect, Paper, Stack, Text, TextInput, Title } from "@mantine/core";
 import { useRef, useState } from "react";
+import { formatUtcTimestamp } from "../app";
 import type {
   Config,
   GrantResult,
@@ -13,6 +14,7 @@ import type {
 type Props = {
   config: Config;
   rows: PermissionRow[];
+  evaluatedAt: string;
   onGrant: (subject: Subject, serviceId: string, request: PermissionRequest) => GrantResult;
   onRemove: (permissionId: string) => void;
   onRevoke: (permissionId: string, input: string) => GrantResult;
@@ -45,7 +47,14 @@ const statusLabel: Record<PermissionStatus, string> = {
   revoked: "Отозвано",
 };
 
-export const PermissionsPanel = ({ config, rows, onGrant, onRemove, onRevoke }: Props) => {
+export const PermissionsPanel = ({
+  config,
+  rows,
+  evaluatedAt,
+  onGrant,
+  onRemove,
+  onRevoke,
+}: Props) => {
   const [subjectValue, setSubjectValue] = useState("");
   const [serviceId, setServiceId] = useState("");
   const [message, setMessage] = useState("");
@@ -75,6 +84,9 @@ export const PermissionsPanel = ({ config, rows, onGrant, onRemove, onRevoke }: 
         <Title order={2} size="h3">
           Разрешения
         </Title>
+        <Text size="sm" c="dimmed" data-testid="permission-status-time">
+          Состояния разрешений на {formatUtcTimestamp(evaluatedAt)}
+        </Text>
         <TextInput
           ref={revokedAtInput}
           type="datetime-local"

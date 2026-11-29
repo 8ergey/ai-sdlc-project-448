@@ -8,7 +8,10 @@ import { loadConfig, saveConfig } from "./storage";
 import { formatUtcDay, shiftUtcDay } from "./utc-days";
 import { parseUtcTime, formatUtcTime } from "./utc-time";
 
+export { formatPermissionValidity, formatUtcTimestamp } from "./utc-time";
+
 export type {
+  AccessExplanationItem,
   AccessResult,
   AccessSource,
   InactiveAccessSource,
@@ -55,6 +58,7 @@ export type PermissionRow = {
 type Workspace = {
   config: Config;
   permissionRows: PermissionRow[];
+  permissionRowsAt: string;
   evaluationTime: string;
   selectEvaluationTime: (input: string) => void;
   checkNow: () => void;
@@ -116,6 +120,7 @@ export const useSimulator = (): Simulator => {
           permissionRows: config.permissions.map((permission) =>
             describePermission(permission, now),
           ),
+          permissionRowsAt: now.toISOString(),
           evaluationTime: evaluationDate === null ? "" : formatUtcTime(evaluationDate),
           selectEvaluationTime: (input) => {
             const date = parseUtcTime(input);

@@ -1,6 +1,41 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { parseUtcTime, formatUtcTime } from "./utc-time";
+import { formatPermissionValidity, formatUtcTimestamp } from ".";
 afterEach(() => vi.unstubAllEnvs());
+it("сохраняет точный UTC timestamp объяснения независимо от минутного ввода", () => {
+  vi.stubEnv("TZ", "Pacific/Auckland");
+  expect(formatUtcTimestamp("2026-03-05T09:00:12.345Z")).toBe("2026-03-05T09:00:12.345Z (UTC)");
+  expect(formatUtcTimestamp("+010000-01-01T00:00:01.002Z")).toBe(
+    "+010000-01-01T00:00:01.002Z (UTC)",
+  );
+});
+it("показывает бессрочность и исходные календарные даты включительно в UTC", () => {
+  vi.stubEnv("TZ", "America/New_York");
+  expect(formatPermissionValidity({ kind: "permanent" })).toBe("Бессрочно");
+  for (const [startsAt, endsAt, expected] of [
+    [
+      "2026-03-01T00:00:00.000Z",
+      "2026-03-11T00:00:00.000Z",
+      "На период 2026-03-01 — 2026-03-10 UTC",
+    ],
+    [
+      "2026-02-28T00:00:00.000Z",
+      "2026-03-01T00:00:00.000Z",
+      "На период 2026-02-28 — 2026-02-28 UTC",
+    ],
+    [
+      "2026-12-31T00:00:00.000Z",
+      "2027-01-01T00:00:00.000Z",
+      "На период 2026-12-31 — 2026-12-31 UTC",
+    ],
+    [
+      "9999-12-31T00:00:00.000Z",
+      "+010000-01-02T00:00:00.000Z",
+      "На период 9999-12-31 — 10000-01-01 UTC",
+    ],
+  ])
+    expect(formatPermissionValidity({ kind: "period", startsAt, endsAt })).toBe(expected);
+});
 it.each(["Europe/Berlin", "America/New_York", "Pacific/Auckland"])(
   "точное время в %s всегда означает UTC даже при DST",
   (zone) => {

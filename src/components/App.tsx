@@ -14,6 +14,7 @@ import {
 import { useState } from "react";
 import { useSimulator } from "../app";
 import type { AccessSource, Config, Simulator } from "../app";
+import { AccessExplanation } from "./AccessExplanation";
 import { ConfigTransfer } from "./ConfigTransfer";
 import { PermissionsPanel } from "./PermissionsPanel";
 
@@ -33,6 +34,7 @@ const AccessWorkspace = ({ workspace }: { workspace: NonNullable<Simulator["work
     removePermission,
     revokePermission,
     permissionRows,
+    permissionRowsAt,
     evaluationTime,
     selectEvaluationTime,
     checkNow,
@@ -138,9 +140,18 @@ const AccessWorkspace = ({ workspace }: { workspace: NonNullable<Simulator["work
           </List>
         )}
       </Paper>
+      {result && (
+        <AccessExplanation
+          result={result}
+          employee={config.users.find((user) => user.id === visibleUserId)?.name ?? visibleUserId}
+          service={config.services.find((service) => service.id === serviceId)?.name ?? serviceId}
+          describeSource={(source) => describeSource(source, config)}
+        />
+      )}
       <PermissionsPanel
         config={config}
         rows={permissionRows}
+        evaluatedAt={permissionRowsAt}
         onGrant={grantPermission}
         onRemove={removePermission}
         onRevoke={revokePermission}

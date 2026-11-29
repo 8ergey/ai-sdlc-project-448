@@ -15,10 +15,18 @@ export type PermissionStatus = "active" | "upcoming" | "expired" | "revoked";
 
 export type InactiveAccessSource = AccessSource & { reason: Exclude<PermissionStatus, "active"> };
 
+export type AccessExplanationItem = AccessSource & {
+  status: PermissionStatus;
+  validity: Permission["validity"];
+  revokedAt?: string;
+};
+
 export type AccessResult = {
   granted: boolean;
   sources: AccessSource[];
   inactiveSources: InactiveAccessSource[];
+  explanation: AccessExplanationItem[];
+  evaluatedAt: string;
 };
 
 export const evaluateValidity = (
@@ -64,8 +72,15 @@ export const calculateAccess = (config: Config, query: AccessQuery): AccessResul
 
   const sources: AccessSource[] = [];
   const inactiveSources: InactiveAccessSource[] = [];
+  const explanation: AccessExplanationItem[] = [];
   for (const { source, permission } of [...direct, ...viaGroups]) {
     const status = evaluateValidity(permission, query.at);
+    explanation.push({
+      ...source,
+      status,
+      validity: { ...permission.validity },
+      ...(permission.revokedAt === undefined ? {} : { revokedAt: permission.revokedAt }),
+    });
     if (status === "active") {
       sources.push(source);
     } else {
@@ -73,5 +88,11 @@ export const calculateAccess = (config: Config, query: AccessQuery): AccessResul
     }
   }
 
-  return { granted: sources.length > 0, sources, inactiveSources };
+  return {
+    granted: sources.length > 0,
+    sources,
+    inactiveSources,
+    explanation,
+    evaluatedAt: query.at.toISOString(),
+  };
 };
