@@ -2,6 +2,7 @@ import { MantineProvider } from "@mantine/core";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
+import type { Config, Permission } from "../app";
 import { exportConfig } from "../app/config-file";
 import { seedConfig } from "../app/seed";
 import { STORAGE_KEY } from "../app/storage";
@@ -90,8 +91,8 @@ it("показывает ровно added-p5, removed-p6, changed-p3 с было
       .map((row) => row.getAttribute("data-testid")),
   ).toEqual(["import-preview-added-p5", "import-preview-removed-p6", "import-preview-changed-p3"]);
   const changed = screen.getByTestId("import-preview-changed-p3");
-  expect(changed).toHaveTextContent("repository");
-  expect(changed).toHaveTextContent("mail");
+  expect(changed).toHaveTextContent("Репозиторий");
+  expect(changed).toHaveTextContent("Почта");
   expect(changed).toHaveTextContent("→");
   expect(preview).toHaveTextContent("полностью заменит");
   await events.click(screen.getByTestId("import-confirm"));
@@ -284,4 +285,229 @@ it("подтверждение загрузочной миграции не по
   expect(screen.queryByTestId("import-preview")).not.toBeInTheDocument();
   expect(screen.getByTestId("import-status")).toBeInTheDocument();
   expect(localStorage.getItem(STORAGE_KEY)).toBe(exportConfig(empty));
+});
+
+const revokedPermission: Permission = {
+  ...seedConfig.permissions[0],
+  validity: {
+    kind: "period",
+    startsAt: "2027-12-07T00:00:00.000Z",
+    endsAt: "2027-12-14T00:00:00.000Z",
+  },
+  revokedAt: "2027-12-10T09:00:12.345Z",
+};
+const revokedConfig: Config = {
+  ...seedConfig,
+  permissions: [revokedPermission, seedConfig.permissions[2]],
+};
+const renderRevokedWorkspace = async () => {
+  localStorage.setItem(STORAGE_KEY, exportConfig(revokedConfig));
+  localStorage.setItem("another-feature", "untouched");
+  renderApp();
+  await pick();
+  setMoment("2027-12-11T12:00");
+  const before = saved();
+  const href = exported();
+  return () => {
+    expect(saved()).toEqual(before);
+    expect(exported()).toBe(href);
+    expect(screen.getByTestId("access-result")).toHaveTextContent("Доступа нет");
+    expect(screen.queryByTestId("access-sources")).not.toBeInTheDocument();
+    expect(screen.getByTestId("user-select")).toHaveValue("anna");
+    expect(screen.getByTestId("service-select")).toHaveValue("ledger");
+    expect(screen.getByTestId("evaluation-time")).toHaveValue("2027-12-11T12:00");
+    expect(screen.getAllByTestId(/^permission-item-/)).toHaveLength(2);
+    expect(screen.getByTestId("permission-item-p1")).toHaveTextContent("2027-12-10T09:00:12.345Z");
+    expect(screen.getByTestId("permission-remove-p1")).toBeInTheDocument();
+    expect(screen.queryByTestId("permission-revoke-p1")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("import-status")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("import-preview")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("import-confirm")).not.toBeInTheDocument();
+  };
+};
+
+it("выбор файла более новой версии показывает причину отказа без preview и изменения данных", async () => {
+  const unchanged = await renderRevokedWorkspace();
+  await upload(exportConfig(revokedConfig));
+  await screen.findByTestId("import-preview");
+  await upload(JSON.stringify({ version: 4, ...seedConfig }));
+  expect(await screen.findByTestId("import-error")).toHaveTextContent(
+    "Версия формата 4 новее поддерживаемой 3",
+  );
+  unchanged();
+});
+
+it.each([
+  {
+    label: "v2: невозможная календарная дата",
+    version: 2,
+    invalid: {
+      ...seedConfig.permissions[4],
+      validity: {
+        kind: "period",
+        startsAt: "2027-02-30T00:00:00.000Z",
+        endsAt: "2027-12-14T00:00:00.000Z",
+      },
+    },
+    reason: "startsAt и endsAt должны быть существующими датами",
+  },
+  {
+    label: "v3: невозможная календарная дата",
+    version: 3,
+    invalid: {
+      ...seedConfig.permissions[4],
+      validity: {
+        kind: "period",
+        startsAt: "2027-02-30T00:00:00.000Z",
+        endsAt: "2027-12-14T00:00:00.000Z",
+      },
+    },
+    reason: "startsAt и endsAt должны быть существующими датами",
+  },
+  {
+    label: "v3: ошибочная ссылка",
+    version: 3,
+    invalid: { ...seedConfig.permissions[4], serviceId: "missing" },
+    reason: "нет сервиса «missing»",
+  },
+  {
+    label: "v3: ошибочный отзыв",
+    version: 3,
+    invalid: { ...revokedPermission, revokedAt: null },
+    reason: "revokedAt должен быть каноническим UTC-моментом",
+  },
+])(
+  "$label среди корректных записей атомарно сохраняет текущий отзыв и весь экран",
+  async ({ version, invalid, reason }) => {
+    const unchanged = await renderRevokedWorkspace();
+    await upload(exportConfig(revokedConfig));
+    await screen.findByTestId("import-preview");
+    await upload(
+      JSON.stringify({
+        version,
+        ...revokedConfig,
+        users: revokedConfig.users.map((u) => ({ ...u, name: "Имя из файла" })),
+        permissions: [...revokedConfig.permissions, { ...invalid, id: "invalid" }],
+      }),
+    );
+    const error = await screen.findByTestId("import-error");
+    expect(error).toHaveTextContent("permissions[2]");
+    expect(error).toHaveTextContent(reason);
+    unchanged();
+  },
+);
+
+it.each([
+  { subject: { type: "user", id: "vera" } },
+  { subject: { type: "group", id: "accounting" } },
+  { serviceId: "mail" },
+  { validity: { kind: "permanent" } },
+  {
+    validity: {
+      kind: "period",
+      startsAt: "2027-12-08T00:00:00.000Z",
+      endsAt: "2027-12-14T00:00:00.000Z",
+    },
+  },
+  {
+    validity: {
+      kind: "period",
+      startsAt: "2027-12-07T00:00:00.000Z",
+      endsAt: "2027-12-15T00:00:00.000Z",
+    },
+  },
+] satisfies Partial<Permission>[])(
+  "выбор несовместимого отозванного ID (%j) сохраняет прежние элементы экрана",
+  async (change) => {
+    const unchanged = await renderRevokedWorkspace();
+    const { revokedAt: _revocation, ...unrevoked } = revokedPermission;
+    const permission: Permission = { ...unrevoked, ...change };
+    await upload(
+      exportConfig({
+        ...revokedConfig,
+        users: revokedConfig.users.map((u) => ({ ...u, name: "Из файла" })),
+        permissions: [seedConfig.permissions[4], permission],
+      }),
+    );
+    expect(await screen.findByTestId("import-error")).toHaveTextContent(
+      "permissions[1]: разрешение «p1» уже отозвано; изменён субъект, сервис или срок",
+    );
+    unchanged();
+  },
+);
+
+it("добавленные разрешения показывают Анна Белова, Учёт и Почта вместо ID", async () => {
+  renderApp();
+  await upload(
+    exportConfig({
+      ...seedConfig,
+      permissions: [
+        ...seedConfig.permissions,
+        { ...revokedPermission, id: "p6" },
+        { ...seedConfig.permissions[0], id: "p7", serviceId: "mail" },
+      ],
+    }),
+  );
+  const ledger = await screen.findByTestId("import-preview-added-p6");
+  const mail = screen.getByTestId("import-preview-added-p7");
+  expect(ledger).toHaveTextContent("Сотрудник Анна Белова; сервис Учёт");
+  expect(mail).toHaveTextContent("Сотрудник Анна Белова; сервис Почта");
+  expect(ledger).not.toHaveTextContent(/\banna\b|\bledger\b/);
+  expect(mail).not.toHaveTextContent(/\banna\b|\bmail\b/);
+});
+
+it("названия каждой стороны preview берутся из соответствующей конфигурации", async () => {
+  const current = {
+    ...seedConfig,
+    permissions: [revokedPermission, seedConfig.permissions[2], seedConfig.permissions[4]],
+  };
+  localStorage.setItem(STORAGE_KEY, exportConfig(current));
+  renderApp();
+  const before = saved();
+  const href = exported();
+  const { revokedAt: _revocation, ...withoutRevocation } = revokedPermission;
+  const file: Config = {
+    ...seedConfig,
+    users: seedConfig.users.map((user) => ({
+      ...user,
+      name: `${user.name} после импорта`,
+      groupIds: user.groupIds.filter((id) => id !== "support"),
+    })),
+    groups: [
+      ...seedConfig.groups.filter((group) => group.id !== "support"),
+      { id: "new-group", name: "Новая группа" },
+    ],
+    services: [
+      ...seedConfig.services.map((service) => ({
+        ...service,
+        name: `${service.name} после импорта`,
+      })),
+      { id: "new-service", name: "Новый сервис" },
+    ],
+    permissions: [
+      withoutRevocation,
+      { ...seedConfig.permissions[2], serviceId: "mail" },
+      {
+        id: "p6",
+        subject: { type: "group", id: "new-group" },
+        serviceId: "new-service",
+        validity: { kind: "permanent" },
+      },
+    ],
+  };
+  await upload(exportConfig(file));
+  expect(await screen.findByTestId("import-preview-added-p6")).toHaveTextContent(
+    "Группа Новая группа; сервис Новый сервис",
+  );
+  expect(screen.getByTestId("import-preview-removed-p5")).toHaveTextContent(
+    "Группа Поддержка; сервис Почта;",
+  );
+  expect(screen.getByTestId("import-preview-changed-p3")).toHaveTextContent(
+    /было Сотрудник Борис Каримов; сервис Репозиторий;.*→ станет Сотрудник Борис Каримов после импорта; сервис Почта после импорта;/,
+  );
+  expect(screen.getByTestId("import-preview-kept-p1")).toHaveTextContent(
+    "Сотрудник Анна Белова после импорта; сервис Учёт после импорта",
+  );
+  expect(saved()).toEqual(before);
+  expect(exported()).toBe(href);
 });

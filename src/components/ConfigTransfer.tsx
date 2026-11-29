@@ -1,7 +1,7 @@
 import { Alert, Button, Group, List, Paper, Stack, Text, Title } from "@mantine/core";
 import { useEffect, useRef, useState } from "react";
 import { formatPermissionValidity } from "../app";
-import type { Permission } from "../app";
+import type { Config, Permission } from "../app";
 import type { ImportResult, Simulator } from "../app";
 
 type Props = Pick<
@@ -17,8 +17,15 @@ type Props = Pick<
   onImport: (text: string) => ImportResult;
 };
 
-const describePermission = (permission: Permission): string =>
-  `${permission.subject.type === "user" ? "Сотрудник" : "Группа"} ${permission.subject.id}; сервис ${permission.serviceId}; ${formatPermissionValidity(permission.validity)}; отзыв: ${permission.revokedAt ?? "не назначен"}`;
+const describePermission = (permission: Permission, config: Config | null): string => {
+  const subjects = permission.subject.type === "user" ? config?.users : config?.groups;
+  const subject = subjects?.find(({ id }) => id === permission.subject.id);
+  const service = config?.services.find(({ id }) => id === permission.serviceId);
+  if (subject === undefined || service === undefined) {
+    throw new Error(`Не найдены субъект или сервис разрешения «${permission.id}»`);
+  }
+  return `${permission.subject.type === "user" ? "Сотрудник" : "Группа"} ${subject.name}; сервис ${service.name}; ${formatPermissionValidity(permission.validity)}; отзыв: ${permission.revokedAt ?? "не назначен"}`;
+};
 
 const summaryLabels = [
   ["users", "Сотрудники"],
@@ -125,25 +132,27 @@ export const ConfigTransfer = ({
               </Text>
               {importPreview.added.map((permission) => (
                 <Text key={permission.id} data-testid={`import-preview-added-${permission.id}`}>
-                  Добавится #{permission.id}: {describePermission(permission)}
+                  Добавится #{permission.id}: {describePermission(permission, importPreview.config)}
                 </Text>
               ))}
               {importPreview.removed.map((permission) => (
                 <Text key={permission.id} data-testid={`import-preview-removed-${permission.id}`}>
-                  Удалится #{permission.id}: {describePermission(permission)}
+                  Удалится #{permission.id}:{" "}
+                  {describePermission(permission, importPreview.previousConfig)}
                 </Text>
               ))}
               {importPreview.changed.map(({ before, after }) => (
                 <Text key={after.id} data-testid={`import-preview-changed-${after.id}`}>
-                  Изменится #{after.id}: было {describePermission(before)} → станет{" "}
-                  {describePermission(after)}
+                  Изменится #{after.id}: было{" "}
+                  {describePermission(before, importPreview.previousConfig)} → станет{" "}
+                  {describePermission(after, importPreview.config)}
                 </Text>
               ))}
               {importPreview.kept.map(({ before, after }) => (
                 <Text key={after.id} data-testid={`import-preview-kept-${after.id}`}>
-                  Сохранён отзыв #{after.id}: {describePermission(after)}. В файле отзыв:{" "}
-                  {before.revokedAt ?? "не назначен"} → сохранён {after.revokedAt}. Текущий отзыв
-                  имеет приоритет.
+                  Сохранён отзыв #{after.id}: {describePermission(after, importPreview.config)}. В
+                  файле отзыв: {before.revokedAt ?? "не назначен"} → сохранён {after.revokedAt}.
+                  Текущий отзыв имеет приоритет.
                 </Text>
               ))}
               {importPreview.empty && (

@@ -5,6 +5,8 @@ import type { Config, PermissionRequest } from ".";
 import { exportConfig } from "./config-file";
 import { seedConfig } from "./seed";
 import { STORAGE_KEY } from "./storage";
+import { parseConfigFile as parseV1 } from "../../tests/fixtures/config-v1/app/config-file";
+import { parseConfigFile as parseV2 } from "../../tests/fixtures/config-v2/app/config-file";
 
 const timedConfig: Config = {
   ...seedConfig,
@@ -98,6 +100,23 @@ describe.each([0, 1])("защита отзыва для субъекта %s", (p
     expect(workspace().config).toEqual(current);
     expect(workspace().exportJson()).toBe(currentExport);
     expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
+    expect(
+      result.current.importPreview?.kept.map(({ before, after }) => ({
+        id: after.id,
+        fileRevocation: before.revokedAt,
+        savedRevocation: after.revokedAt,
+      })),
+    ).toEqual(
+      version === 1
+        ? undefined
+        : [
+            {
+              id,
+              fileRevocation: version === 3 ? revokedAt : undefined,
+              savedRevocation: "2027-12-10T09:00:00.000Z",
+            },
+          ],
+    );
     if (version !== 1) act(() => result.current.confirmImport());
     expect(workspace().checkAccess("anna", "ledger").granted).toBe(false);
     expect(workspace().evaluationTime).toBe("2027-12-11T12:00");
@@ -425,110 +444,119 @@ describe("часы симулятора", () => {
 });
 
 describe("преобразование и восстановление конфигурации", () => {
-  it("переносит истёкшие пересекающиеся периоды между зонами и повторным запуском без изменения доступа", () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    clock("2027-12-08T12:00:00Z");
-    vi.stubEnv("TZ", "Europe/Berlin");
-    expect(new Date().getTimezoneOffset()).toBe(-60);
-    const expired: Config = {
-      ...seedConfig,
-      permissions: [
-        {
-          ...seedConfig.permissions[0],
-          validity: {
-            kind: "period",
-            startsAt: "2000-02-28T00:00:00.000Z",
-            endsAt: "2000-03-01T00:00:00.000Z",
+  it.each([2, 3])(
+    "переносит исходный v%s с истёкшими пересекающимися периодами между зонами после подтверждения и перезапуска",
+    (version) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      clock("2027-12-08T12:00:00Z");
+      vi.stubEnv("TZ", "Europe/Berlin");
+      expect(new Date().getTimezoneOffset()).toBe(-60);
+      const expired: Config = {
+        ...seedConfig,
+        permissions: [
+          {
+            ...seedConfig.permissions[0],
+            validity: {
+              kind: "period",
+              startsAt: "2000-02-28T00:00:00.000Z",
+              endsAt: "2000-03-01T00:00:00.000Z",
+            },
           },
-        },
-        {
-          ...seedConfig.permissions[0],
-          id: "overlap",
-          validity: {
-            kind: "period",
-            startsAt: "2000-02-29T00:00:00.000Z",
-            endsAt: "2000-03-02T00:00:00.000Z",
+          {
+            ...seedConfig.permissions[0],
+            id: "overlap",
+            validity: {
+              kind: "period",
+              startsAt: "2000-02-29T00:00:00.000Z",
+              endsAt: "2000-03-02T00:00:00.000Z",
+            },
           },
-        },
-      ],
-    };
-    localStorage.setItem(STORAGE_KEY, exportConfig(expired));
-    const first = renderSimulator();
-    const atPresent = first.workspace().checkAccess("anna", "ledger");
-    expect(atPresent).toEqual({
-      granted: false,
-      evaluatedAt: "2027-12-08T12:00:00.000Z",
-      explanation: [
-        {
-          kind: "direct",
-          permissionId: "p1",
-          status: "expired",
-          validity: expired.permissions[0].validity,
-        },
-        {
-          kind: "direct",
-          permissionId: "overlap",
-          status: "expired",
-          validity: expired.permissions[1].validity,
-        },
-      ],
-      sources: [],
-      inactiveSources: [
-        { kind: "direct", permissionId: "p1", reason: "expired" },
-        { kind: "direct", permissionId: "overlap", reason: "expired" },
-      ],
-    });
-    act(() => first.workspace().selectEvaluationTime("2000-02-29T00:00"));
-    const atPast = first.workspace().checkAccess("anna", "ledger");
-    expect(atPast).toEqual({
-      granted: true,
-      evaluatedAt: "2000-02-29T00:00:00.000Z",
-      explanation: [
-        {
-          kind: "direct",
-          permissionId: "p1",
-          status: "active",
-          validity: expired.permissions[0].validity,
-        },
-        {
-          kind: "direct",
-          permissionId: "overlap",
-          status: "active",
-          validity: expired.permissions[1].validity,
-        },
-      ],
-      sources: [
-        { kind: "direct", permissionId: "p1" },
-        { kind: "direct", permissionId: "overlap" },
-      ],
-      inactiveSources: [],
-    });
-    const text = first.workspace().exportJson();
-    first.unmount();
-    vi.stubEnv("TZ", "America/New_York");
-    expect(new Date().getTimezoneOffset()).toBe(300);
-    localStorage.setItem(STORAGE_KEY, exportConfig(seedConfig));
-    const receiving = renderSimulator();
-    expect(receiving.workspace().checkAccess("anna", "ledger").granted).toBe(true);
-    act(() =>
-      expect(receiving.result.current.importJson(text)).toEqual({
-        status: "confirmation-required",
-      }),
-    );
-    act(() => expect(receiving.result.current.confirmImport()).toEqual({ status: "applied" }));
-    expect(receiving.workspace().checkAccess("anna", "ledger")).toEqual(atPresent);
-    act(() => receiving.workspace().selectEvaluationTime("2000-02-29T00:00"));
-    expect(receiving.workspace().checkAccess("anna", "ledger")).toEqual(atPast);
-    expect(localStorage.getItem(STORAGE_KEY)).toBe(text);
-    receiving.unmount();
-    const restarted = renderSimulator();
-    expect(restarted.workspace().checkAccess("anna", "ledger")).toEqual(atPresent);
-    act(() => restarted.workspace().selectEvaluationTime("2000-02-29T00:00"));
-    expect(restarted.workspace().checkAccess("anna", "ledger")).toEqual(atPast);
-    expect(restarted.workspace().config).toEqual(expired);
-    expect(restarted.workspace().exportJson()).toBe(text);
-    expect(localStorage.getItem(STORAGE_KEY)).toBe(text);
-  });
+        ],
+      };
+      const source = JSON.stringify({ version, ...expired });
+      localStorage.setItem(STORAGE_KEY, source);
+      const first = renderSimulator();
+      expect(first.workspace().config).toEqual(expired);
+      expect(localStorage.getItem(STORAGE_KEY)).toBe(source);
+      const atPresent = first.workspace().checkAccess("anna", "ledger");
+      expect(atPresent).toEqual({
+        granted: false,
+        evaluatedAt: "2027-12-08T12:00:00.000Z",
+        explanation: [
+          {
+            kind: "direct",
+            permissionId: "p1",
+            status: "expired",
+            validity: expired.permissions[0].validity,
+          },
+          {
+            kind: "direct",
+            permissionId: "overlap",
+            status: "expired",
+            validity: expired.permissions[1].validity,
+          },
+        ],
+        sources: [],
+        inactiveSources: [
+          { kind: "direct", permissionId: "p1", reason: "expired" },
+          { kind: "direct", permissionId: "overlap", reason: "expired" },
+        ],
+      });
+      act(() => first.workspace().selectEvaluationTime("2000-02-29T00:00"));
+      const atPast = first.workspace().checkAccess("anna", "ledger");
+      expect(atPast).toEqual({
+        granted: true,
+        evaluatedAt: "2000-02-29T00:00:00.000Z",
+        explanation: [
+          {
+            kind: "direct",
+            permissionId: "p1",
+            status: "active",
+            validity: expired.permissions[0].validity,
+          },
+          {
+            kind: "direct",
+            permissionId: "overlap",
+            status: "active",
+            validity: expired.permissions[1].validity,
+          },
+        ],
+        sources: [
+          { kind: "direct", permissionId: "p1" },
+          { kind: "direct", permissionId: "overlap" },
+        ],
+        inactiveSources: [],
+      });
+      const text = first.workspace().exportJson();
+      expect(JSON.parse(text)).toEqual({ version: 3, ...expired });
+      first.unmount();
+      vi.stubEnv("TZ", "America/New_York");
+      expect(new Date().getTimezoneOffset()).toBe(300);
+      localStorage.setItem(STORAGE_KEY, exportConfig(seedConfig));
+      const receiving = renderSimulator();
+      expect(receiving.workspace().checkAccess("anna", "ledger").granted).toBe(true);
+      act(() =>
+        expect(receiving.result.current.importJson(text)).toEqual({
+          status: "confirmation-required",
+        }),
+      );
+      expect(receiving.workspace().config).toEqual(seedConfig);
+      expect(localStorage.getItem(STORAGE_KEY)).toBe(exportConfig(seedConfig));
+      act(() => expect(receiving.result.current.confirmImport()).toEqual({ status: "applied" }));
+      expect(receiving.workspace().checkAccess("anna", "ledger")).toEqual(atPresent);
+      act(() => receiving.workspace().selectEvaluationTime("2000-02-29T00:00"));
+      expect(receiving.workspace().checkAccess("anna", "ledger")).toEqual(atPast);
+      expect(localStorage.getItem(STORAGE_KEY)).toBe(text);
+      receiving.unmount();
+      const restarted = renderSimulator();
+      expect(restarted.workspace().checkAccess("anna", "ledger")).toEqual(atPresent);
+      act(() => restarted.workspace().selectEvaluationTime("2000-02-29T00:00"));
+      expect(restarted.workspace().checkAccess("anna", "ledger")).toEqual(atPast);
+      expect(restarted.workspace().config).toEqual(expired);
+      expect(restarted.workspace().exportJson()).toBe(text);
+      expect(localStorage.getItem(STORAGE_KEY)).toBe(text);
+    },
+  );
   it("импорт пустого v2 очищает все четыре списка и сохранённый снимок", () => {
     localStorage.setItem(STORAGE_KEY, exportConfig(seedConfig));
     const { result, workspace, unmount } = renderSimulator();
@@ -965,3 +993,21 @@ it.each(["2027-12-10T00:00:00.000Z", "2027-12-10T09:00:12.345Z"])(
     expect(localStorage.getItem(STORAGE_KEY)).toBe(exported);
   },
 );
+
+it("прежние клиенты v1 и v1/v2 отклоняют реальный экспорт приложения после отзыва", () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  clock("2027-12-10T09:00:12.345Z");
+  localStorage.setItem(STORAGE_KEY, exportConfig(timedConfig));
+  const { workspace } = renderSimulator();
+  act(() => expect(workspace().revokePermission("p2")).toEqual({ ok: true }));
+  const text = workspace().exportJson();
+  expect(JSON.parse(text)).toEqual({
+    version: 3,
+    ...timedConfig,
+    permissions: [{ ...timedConfig.permissions[0], revokedAt: "2027-12-10T09:00:12.345Z" }],
+  });
+  expect(parseV1(text)).toEqual({ ok: false, errors: ["Версия формата 3 новее поддерживаемой 1"] });
+  expect(parseV2(text)).toEqual({ ok: false, errors: ["Версия формата 3 новее поддерживаемой 2"] });
+  expect(workspace().checkAccess("anna", "ledger").granted).toBe(false);
+  expect(localStorage.getItem(STORAGE_KEY)).toBe(text);
+});

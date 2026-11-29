@@ -5,6 +5,7 @@ export type ChangeCounts = { added: number; removed: number; changed: number };
 export type ImportPreview = {
   summary: Record<"users" | "groups" | "services" | "memberships", ChangeCounts>;
   config: Config;
+  previousConfig: Config | null;
   kept: KeptPermission[];
   added: Permission[];
   removed: Permission[];
@@ -76,6 +77,7 @@ export const prepareImport = (current: Config | null, file: Config): PreparedImp
     ok: true,
     preview: {
       config: { ...file, permissions },
+      previousConfig: current,
       kept,
       added,
       removed,
