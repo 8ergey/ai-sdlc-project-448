@@ -81,7 +81,10 @@ export const addPermission = (
     if (existing.kind === "permanent") {
       return { ok: false, message: "Это разрешение уже выдано бессрочно" };
     }
-    if (starts < Date.parse(existing.endsAt) && Date.parse(existing.startsAt) < ends) {
+    const existingStart = Date.parse(existing.startsAt);
+    const existingEnd = Date.parse(permission.revokedAt ?? existing.endsAt);
+    if (existingStart === existingEnd) continue;
+    if (starts < existingEnd && existingStart < ends) {
       return { ok: false, message: `Срок пересекается с разрешением ${permission.id}` };
     }
   }
@@ -103,3 +106,33 @@ export const removePermission = (config: Config, permissionId: string): Config =
   ...config,
   permissions: config.permissions.filter(({ id }) => id !== permissionId),
 });
+
+/** Однократно завершает временную запись, сохраняя исходный период и идентичность. */
+export const revokePermission = (
+  config: Config,
+  permissionId: string,
+  at: Date,
+): AddPermissionResult => {
+  const permission = config.permissions.find(({ id }) => id === permissionId);
+  if (!permission) return { ok: false, message: "Разрешение не найдено" };
+  if (permission.validity.kind !== "period")
+    return { ok: false, message: "Бессрочное разрешение нельзя отозвать" };
+  if (permission.revokedAt !== undefined) return { ok: false, message: "Разрешение уже отозвано" };
+  const moment = at.getTime();
+  if (
+    !Number.isFinite(moment) ||
+    moment < Date.parse(permission.validity.startsAt) ||
+    moment >= Date.parse(permission.validity.endsAt)
+  ) {
+    return { ok: false, message: "Момент отзыва должен входить в исходный период" };
+  }
+  return {
+    ok: true,
+    config: {
+      ...config,
+      permissions: config.permissions.map((item) =>
+        item.id === permissionId ? { ...item, revokedAt: at.toISOString() } : item,
+      ),
+    },
+  };
+};

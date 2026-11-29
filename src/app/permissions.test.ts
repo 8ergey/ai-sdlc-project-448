@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { calculateAccess } from "../domain/access";
-import { addPermission, removePermission } from "./permissions";
+import { addPermission, removePermission, revokePermission } from "./permissions";
 import type { PermissionRequest } from ".";
 import type { Subject } from "../domain/model";
 import { seedConfig } from "./seed";
@@ -184,3 +184,89 @@ describe("отзыв разрешения", () => {
     expect(removePermission(seedConfig, "missing")).toEqual(seedConfig);
   });
 });
+
+describe("досрочный отзыв без удаления", () => {
+  const config = grant(seedConfig, vera, "ledger", period("2027-12-07", "2027-12-13"));
+  it("меняет только выбранную запись, сохраняя её ID и исходный период", () => {
+    const before = structuredClone(config);
+    const result = revokePermission(config, "p6", at);
+    expect(result).toEqual({
+      ok: true,
+      config: {
+        ...config,
+        permissions: [
+          ...config.permissions.slice(0, -1),
+          { ...config.permissions.at(-1), revokedAt: "2027-12-08T12:00:00.000Z" },
+        ],
+      },
+    });
+    expect(config).toEqual(before);
+  });
+});
+
+it.each(["missing", "permanent", "repeated", "invalid", "before", "end", "after"])(
+  "отказ отзыва %s не меняет конфигурацию",
+  (caseName) => {
+    const first = grant(seedConfig, vera, "ledger", period("2027-12-07", "2027-12-13"));
+    const config =
+      caseName === "repeated"
+        ? {
+            ...first,
+            permissions: first.permissions.map((p) =>
+              p.id === "p6" ? { ...p, revokedAt: "2027-12-08T00:00:00.000Z" } : p,
+            ),
+          }
+        : first;
+    const before = structuredClone(config);
+    const moments: Record<string, Date> = {
+      invalid: new Date(NaN),
+      before: new Date("2027-12-06T23:59:59.999Z"),
+      end: new Date("2027-12-14T00:00:00Z"),
+      after: new Date("2027-12-15T00:00:00Z"),
+    };
+    expect(
+      revokePermission(
+        config,
+        caseName === "missing" ? "absent" : caseName === "permanent" ? "p1" : "p6",
+        moments[caseName] ?? at,
+      ),
+    ).toMatchObject({ ok: false, message: expect.any(String) });
+    expect(config).toEqual(before);
+  },
+);
+it("разрешает отзыв ровно в начале периода", () => {
+  const config = grant(seedConfig, vera, "ledger", period("2027-12-07", "2027-12-13"));
+  expect(revokePermission(config, "p6", new Date("2027-12-07T00:00:00Z"))).toMatchObject({
+    ok: true,
+    config: {
+      permissions: expect.arrayContaining([
+        expect.objectContaining({ id: "p6", revokedAt: "2027-12-07T00:00:00.000Z" }),
+      ]),
+    },
+  });
+});
+it.each([
+  ["2027-12-10T00:00:00.000Z", "2027-12-10", true],
+  ["2027-12-10T09:00:00.000Z", "2027-12-10", false],
+  ["2027-12-10T09:00:00.000Z", "2027-12-11", true],
+  ["2027-12-07T00:00:00.000Z", "2027-12-07", true],
+])("новая выдача после отзыва %s с %s: %s", (revokedAt, firstDay, ok) => {
+  const first = grant(seedConfig, vera, "ledger", period("2027-12-07", "2027-12-13"));
+  const config = {
+    ...first,
+    permissions: first.permissions.map((p) => (p.id === "p6" ? { ...p, revokedAt } : p)),
+  };
+  const result = addPermission(config, vera, "ledger", period(firstDay, "2027-12-14"), at);
+  expect(result.ok).toBe(ok);
+});
+it.each(["2027-12-07T00:00:00.000Z", "2027-12-08T12:00:00.000Z"])(
+  "бессрочная выдача после фактического конца %s сохраняет отозванную запись",
+  (revokedAt) => {
+    const first = grant(seedConfig, vera, "ledger", period("2027-12-07", "2027-12-13"));
+    const config = {
+      ...first,
+      permissions: first.permissions.map((p) => (p.id === "p6" ? { ...p, revokedAt } : p)),
+    };
+    expect(addPermission(config, vera, "ledger", permanent, at)).toMatchObject({ ok: true });
+  },
+);

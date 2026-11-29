@@ -92,7 +92,7 @@ describe("часы симулятора", () => {
     const saved = exportConfig(timedConfig);
     localStorage.setItem(STORAGE_KEY, saved);
     const { workspace } = renderSimulator();
-    act(() => workspace().selectEvaluationDay("2027-12-13"));
+    act(() => workspace().selectEvaluationTime("2027-12-13T00:00"));
 
     clock("2027-12-14T00:00:00.000Z");
     act(() => {
@@ -105,14 +105,14 @@ describe("часы симулятора", () => {
         }),
       ).toMatchObject({ ok: false, message: expect.stringContaining("истёк") });
     });
-    act(() => workspace().selectEvaluationDay("2027-12-13"));
+    act(() => workspace().selectEvaluationTime("2027-12-13T00:00"));
     expect(workspace().checkAccess("anna", "ledger").granted).toBe(true);
     expect(workspace().permissionRows[0].status).toBe("expired");
     expect(workspace().config).toEqual(timedConfig);
     expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
 
     clock("2027-12-07T00:00:00.000Z");
-    act(() => workspace().selectEvaluationDay("2027-12-13"));
+    act(() => workspace().selectEvaluationTime("2027-12-13T00:00"));
     expect(workspace().checkAccess("anna", "ledger").granted).toBe(true);
     expect(workspace().permissionRows[0].status).toBe("active");
   });
@@ -157,7 +157,7 @@ describe("преобразование и восстановление конф�
         { kind: "direct", permissionId: "overlap", reason: "expired" },
       ],
     });
-    act(() => first.workspace().selectEvaluationDay("2000-02-29"));
+    act(() => first.workspace().selectEvaluationTime("2000-02-29T00:00"));
     const atPast = first.workspace().checkAccess("anna", "ledger");
     expect(atPast).toEqual({
       granted: true,
@@ -176,13 +176,13 @@ describe("преобразование и восстановление конф�
     expect(receiving.workspace().checkAccess("anna", "ledger").granted).toBe(true);
     act(() => expect(receiving.result.current.importJson(text)).toEqual({ status: "applied" }));
     expect(receiving.workspace().checkAccess("anna", "ledger")).toEqual(atPresent);
-    act(() => receiving.workspace().selectEvaluationDay("2000-02-29"));
+    act(() => receiving.workspace().selectEvaluationTime("2000-02-29T00:00"));
     expect(receiving.workspace().checkAccess("anna", "ledger")).toEqual(atPast);
     expect(localStorage.getItem(STORAGE_KEY)).toBe(text);
     receiving.unmount();
     const restarted = renderSimulator();
     expect(restarted.workspace().checkAccess("anna", "ledger")).toEqual(atPresent);
-    act(() => restarted.workspace().selectEvaluationDay("2000-02-29"));
+    act(() => restarted.workspace().selectEvaluationTime("2000-02-29T00:00"));
     expect(restarted.workspace().checkAccess("anna", "ledger")).toEqual(atPast);
     expect(restarted.workspace().config).toEqual(expired);
     expect(restarted.workspace().exportJson()).toBe(text);
@@ -295,7 +295,7 @@ describe("преобразование и восстановление конф�
     expect(localStorage.getItem(STORAGE_KEY)).toBe(previous);
   });
 
-  it.each(["{broken", JSON.stringify({ version: 3, ...seedConfig })])(
+  it.each(["{broken", JSON.stringify({ version: 4, ...seedConfig })])(
     "восстанавливается после ошибки запуска %s",
     (broken) => {
       localStorage.setItem(STORAGE_KEY, broken);
@@ -329,3 +329,249 @@ describe("преобразование и восстановление конф�
     expect(renderSimulator().workspace().exportJson()).toBe(previous);
   });
 });
+
+describe("команда досрочного отзыва", () => {
+  it.each(["2027-12-07T00:00", "2027-12-10T09:00"])(
+    "отзывает истёкшее разрешение задним числом в %s и сохраняет историю",
+    (input) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      clock("2027-12-20T12:00:00Z");
+      localStorage.setItem(STORAGE_KEY, exportConfig(timedConfig));
+      const { workspace } = renderSimulator();
+      expect(workspace().permissionRows[0].status).toBe("expired");
+      act(() => expect(workspace().revokePermission("p2", input)).toEqual({ ok: true }));
+      const revokedAt = `${input}:00.000Z`;
+      const expected = {
+        ...timedConfig,
+        permissions: [{ ...timedConfig.permissions[0], revokedAt }],
+      };
+      expect(workspace().config).toEqual(expected);
+      expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!)).toEqual({ version: 3, ...expected });
+      expect(JSON.parse(workspace().exportJson())).toEqual({ version: 3, ...expected });
+      expect(workspace().permissionRows[0].status).toBe("revoked");
+      act(() => workspace().selectEvaluationTime("2027-12-07T00:00"));
+      expect(workspace().checkAccess("anna", "ledger").granted).toBe(input !== "2027-12-07T00:00");
+      act(() => workspace().selectEvaluationTime(input));
+      expect(workspace().checkAccess("anna", "ledger")).toEqual({
+        granted: false,
+        sources: [],
+        inactiveSources: [
+          { kind: "group", groupId: "accounting", permissionId: "p2", reason: "revoked" },
+        ],
+      });
+    },
+  );
+  it("сохраняет запись, а отдельное удаление физически убирает только выбранный ID", () => {
+    localStorage.setItem(STORAGE_KEY, exportConfig(timedConfig));
+    const { workspace } = renderSimulator();
+    act(() => expect(workspace().revokePermission("p2", "2027-12-10T09:00")).toEqual({ ok: true }));
+    expect(workspace().config.permissions).toEqual([
+      { ...timedConfig.permissions[0], revokedAt: "2027-12-10T09:00:00.000Z" },
+    ]);
+    act(() => workspace().removePermission("p2"));
+    expect(workspace().config.permissions).toEqual([]);
+  });
+});
+it.each([
+  "",
+  "bad",
+  "2027-02-29T09:00",
+  "2027-12-06T23:59",
+  "2027-12-14T00:00",
+  "2027-12-15T00:00",
+])("неудачный отзыв %s сохраняет вкладку и хранилище", (input) => {
+  const saved = exportConfig(timedConfig);
+  localStorage.setItem(STORAGE_KEY, saved);
+  const { workspace } = renderSimulator();
+  act(() => expect(workspace().revokePermission("p2", input)).toMatchObject({ ok: false }));
+  expect(workspace().config).toEqual(timedConfig);
+  expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
+});
+it.each(["missing", "p1", "p2"])("отказ для ID %s не сохраняет снимок", (id) => {
+  localStorage.setItem(
+    STORAGE_KEY,
+    exportConfig({
+      ...seedConfig,
+      permissions: [
+        ...seedConfig.permissions.filter((p) => p.id !== "p2"),
+        timedConfig.permissions[0],
+      ],
+    }),
+  );
+  const { workspace } = renderSimulator();
+  act(() => expect(workspace().revokePermission("p2", "2027-12-10T09:00")).toEqual({ ok: true }));
+  const saved = localStorage.getItem(STORAGE_KEY);
+  const before = workspace().config;
+  act(() =>
+    expect(workspace().revokePermission(id, "2027-12-10T10:00")).toMatchObject({ ok: false }),
+  );
+  expect(workspace().config).toEqual(before);
+  expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
+});
+it.each([
+  ["2027-12-10T08:00", "2027-12-10T09:00", "2027-12-10T09:00:00.000Z", true],
+  ["2027-12-10T08:00", "", "2027-12-10T08:00:00.000Z", false],
+  ["", "", "2027-12-10T09:00:12.345Z", false],
+])("момент отзыва: проверка %s, явный ввод %s", (selection, input, revokedAt, granted) => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  clock("2027-12-08T00:00:00Z");
+  localStorage.setItem(STORAGE_KEY, exportConfig(timedConfig));
+  const { workspace } = renderSimulator();
+  act(() => workspace().selectEvaluationTime(selection));
+  clock("2027-12-10T09:00:12.345Z");
+  act(() => expect(workspace().revokePermission("p2", input)).toEqual({ ok: true }));
+  expect(workspace().evaluationTime).toBe(selection);
+  expect(workspace().config.permissions[0].revokedAt).toBe(revokedAt);
+  expect(workspace().checkAccess("anna", "ledger").granted).toBe(granted);
+  expect(workspace().permissionRows[0].status).toBe("revoked");
+  expect(JSON.parse(workspace().exportJson()).permissions[0].revokedAt).toBe(revokedAt);
+});
+it("импорт v2 не требует подтверждения и сохраняет порядок, сроки и доступ", () => {
+  const { result, workspace } = renderSimulator();
+  act(() =>
+    expect(
+      result.current.importJson(
+        JSON.stringify({
+          version: 2,
+          ...timedConfig,
+          permissions: timedConfig.permissions.map((p) => ({ ...p, revokedAt: "unknown" })),
+        }),
+      ),
+    ).toEqual({ status: "applied" }),
+  );
+  expect(result.current.migrationSource).toBeNull();
+  expect(workspace().config).toEqual(timedConfig);
+  act(() => workspace().selectEvaluationTime("2027-12-10T09:00"));
+  expect(workspace().checkAccess("anna", "ledger").sources).toEqual([
+    { kind: "group", groupId: "accounting", permissionId: "p2" },
+  ]);
+  expect(JSON.parse(workspace().exportJson()).version).toBe(3);
+});
+it("преобразование v1 исключает неизвестные validity и revokedAt", () => {
+  const { result, workspace } = renderSimulator();
+  act(() =>
+    expect(
+      result.current.importJson(
+        JSON.stringify({
+          version: 1,
+          ...timedConfig,
+          permissions: timedConfig.permissions.map((p) => ({
+            ...p,
+            revokedAt: "2027-12-10T09:00:00.000Z",
+          })),
+        }),
+      ),
+    ).toEqual({ status: "confirmation-required" }),
+  );
+  act(() => result.current.confirmMigration());
+  expect(workspace().config.permissions).toEqual([
+    {
+      id: "p2",
+      subject: { type: "group", id: "accounting" },
+      serviceId: "ledger",
+      validity: { kind: "permanent" },
+    },
+  ]);
+});
+it("ошибка записи отзыва сохраняет изменение во вкладке и экспорте, после перезапуска читает прежнее", () => {
+  localStorage.setItem(STORAGE_KEY, exportConfig(timedConfig));
+  const { workspace, unmount } = renderSimulator();
+  const before = workspace().exportJson();
+  vi.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => {
+    throw new Error("quota");
+  });
+  act(() => expect(workspace().revokePermission("p2", "2027-12-10T09:00")).toEqual({ ok: true }));
+  expect(workspace().config.permissions[0].revokedAt).toBe("2027-12-10T09:00:00.000Z");
+  expect(JSON.parse(workspace().exportJson()).permissions[0].revokedAt).toBe(
+    "2027-12-10T09:00:00.000Z",
+  );
+  expect(localStorage.getItem(STORAGE_KEY)).toBe(before);
+  unmount();
+  expect(renderSimulator().workspace().exportJson()).toBe(before);
+});
+it("неверный отзыв в импорте атомарно сохраняет прежние данные", () => {
+  localStorage.setItem(STORAGE_KEY, exportConfig(timedConfig));
+  const { result, workspace } = renderSimulator();
+  const saved = workspace().exportJson();
+  act(() =>
+    expect(
+      result.current.importJson(
+        JSON.stringify({
+          version: 3,
+          ...timedConfig,
+          permissions: [
+            ...timedConfig.permissions,
+            { ...timedConfig.permissions[0], id: "invalid", revokedAt: null },
+          ],
+        }),
+      ),
+    ).toEqual({ status: "error", errors: [expect.stringContaining("permissions[1]")] }),
+  );
+  expect(workspace().exportJson()).toBe(saved);
+  expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
+});
+it.each(["2027-12-10T00:00:00.000Z", "2027-12-10T09:00:12.345Z"])(
+  "отзыв с пятницы %s переживает экспорт, импорт и перезапуск в другой зоне",
+  (revokedAt) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.stubEnv("TZ", "Europe/Berlin");
+    clock("2027-12-09T12:00:00Z");
+    const config: Config = {
+      ...seedConfig,
+      permissions: [
+        {
+          ...seedConfig.permissions[0],
+          validity: {
+            kind: "period",
+            startsAt: "2027-12-07T00:00:00.000Z",
+            endsAt: "2027-12-15T00:00:00.000Z",
+          },
+        },
+        seedConfig.permissions[1],
+      ],
+    };
+    localStorage.setItem(STORAGE_KEY, exportConfig(config));
+    const first = renderSimulator();
+    clock(revokedAt);
+    act(() => expect(first.workspace().revokePermission("p1")).toEqual({ ok: true }));
+    const expected = {
+      ...config,
+      permissions: [{ ...config.permissions[0], revokedAt }, config.permissions[1]],
+    };
+    expect(first.workspace().config).toEqual(expected);
+    const atBoundary = first.workspace().checkAccess("anna", "ledger");
+    expect(atBoundary).toEqual({
+      granted: true,
+      sources: [{ kind: "group", groupId: "accounting", permissionId: "p2" }],
+      inactiveSources: [{ kind: "direct", permissionId: "p1", reason: "revoked" }],
+    });
+    clock(new Date(Date.parse(revokedAt) - 1).toISOString());
+    act(() => first.workspace().checkNow());
+    const before = first.workspace().checkAccess("anna", "ledger");
+    expect(before.sources).toEqual([
+      { kind: "direct", permissionId: "p1" },
+      { kind: "group", groupId: "accounting", permissionId: "p2" },
+    ]);
+    const exported = first.workspace().exportJson();
+    first.unmount();
+    vi.stubEnv("TZ", "America/New_York");
+    localStorage.setItem(STORAGE_KEY, exportConfig(seedConfig));
+    const imported = renderSimulator();
+    act(() => expect(imported.result.current.importJson(exported)).toEqual({ status: "applied" }));
+    expect(imported.workspace().checkAccess("anna", "ledger")).toEqual(before);
+    expect(imported.workspace().config).toEqual(expected);
+    clock(revokedAt);
+    act(() => imported.workspace().checkNow());
+    expect(imported.workspace().checkAccess("anna", "ledger")).toEqual(atBoundary);
+    imported.unmount();
+    vi.stubEnv("TZ", "Pacific/Auckland");
+    const restarted = renderSimulator();
+    expect(restarted.workspace().config).toEqual(expected);
+    expect(restarted.workspace().checkAccess("anna", "ledger")).toEqual(atBoundary);
+    clock(new Date(Date.parse(revokedAt) - 1).toISOString());
+    act(() => restarted.workspace().checkNow());
+    expect(restarted.workspace().checkAccess("anna", "ledger")).toEqual(before);
+    expect(restarted.workspace().exportJson()).toBe(exported);
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(exported);
+  },
+);

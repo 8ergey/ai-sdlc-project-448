@@ -3,9 +3,10 @@ import { calculateAccess, evaluateValidity } from "../domain/access";
 import type { AccessResult, PermissionStatus } from "../domain/access";
 import type { Config, Permission, Subject } from "../domain/model";
 import { convertLegacyConfig, exportConfig, parseConfigFile } from "./config-file";
-import { addPermission, removePermission } from "./permissions";
+import { addPermission, removePermission, revokePermission } from "./permissions";
 import { loadConfig, saveConfig } from "./storage";
-import { formatUtcDay, parseUtcDay, shiftUtcDay } from "./utc-days";
+import { formatUtcDay, shiftUtcDay } from "./utc-days";
+import { parseUtcTime, formatUtcTime } from "./utc-time";
 
 export type {
   AccessResult,
@@ -27,7 +28,7 @@ export type PermissionRequest =
   | { kind: "period"; firstDay: string; lastDay: string };
 
 export type LegacyConfig = Omit<Config, "permissions"> & {
-  permissions: Omit<Permission, "validity">[];
+  permissions: Omit<Permission, "validity" | "revokedAt">[];
 };
 
 export type ConfigLoad =
@@ -54,13 +55,14 @@ export type PermissionRow = {
 type Workspace = {
   config: Config;
   permissionRows: PermissionRow[];
-  evaluationDay: string;
-  selectEvaluationDay: (day: string) => void;
+  evaluationTime: string;
+  selectEvaluationTime: (input: string) => void;
   checkNow: () => void;
   refreshClock: () => void;
   checkAccess: (userId: string, serviceId: string) => AccessResult;
   grantPermission: (subject: Subject, serviceId: string, request: PermissionRequest) => GrantResult;
-  revokePermission: (permissionId: string) => void;
+  removePermission: (permissionId: string) => void;
+  revokePermission: (permissionId: string, input?: string) => GrantResult;
   exportJson: () => string;
 };
 
@@ -81,7 +83,7 @@ const describePermission = (permission: Permission, at: Date): PermissionRow => 
   }
   return {
     permission,
-    status: evaluateValidity(validity, at),
+    status: evaluateValidity(permission, at),
     dates:
       validity.kind === "period" && lastDay !== null
         ? {
@@ -114,10 +116,10 @@ export const useSimulator = (): Simulator => {
           permissionRows: config.permissions.map((permission) =>
             describePermission(permission, now),
           ),
-          evaluationDay: evaluationDate === null ? "" : formatUtcDay(evaluationDate),
-          selectEvaluationDay: (day) => {
-            const date = parseUtcDay(day);
-            if (date !== null || day === "") {
+          evaluationTime: evaluationDate === null ? "" : formatUtcTime(evaluationDate),
+          selectEvaluationTime: (input) => {
+            const date = parseUtcTime(input);
+            if (date !== null || input === "") {
               setEvaluationDate(date);
               refreshClock();
             }
@@ -139,7 +141,16 @@ export const useSimulator = (): Simulator => {
             replace(result.config, at);
             return { ok: true };
           },
-          revokePermission: (permissionId) => replace(removePermission(config, permissionId)),
+          removePermission: (permissionId) => replace(removePermission(config, permissionId)),
+          revokePermission: (permissionId, input = "") => {
+            const clock = new Date();
+            const at = input === "" ? (evaluationDate ?? clock) : parseUtcTime(input);
+            if (at === null) return { ok: false, message: "Момент отзыва недействителен" };
+            const result = revokePermission(config, permissionId, at);
+            if (!result.ok) return result;
+            replace(result.config, clock);
+            return { ok: true };
+          },
           exportJson: () => exportConfig(config),
         };
 

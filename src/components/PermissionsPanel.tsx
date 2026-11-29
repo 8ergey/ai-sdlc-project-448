@@ -1,5 +1,5 @@
 import { Button, Group, NativeSelect, Paper, Stack, Text, TextInput, Title } from "@mantine/core";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type {
   Config,
   GrantResult,
@@ -14,7 +14,8 @@ type Props = {
   config: Config;
   rows: PermissionRow[];
   onGrant: (subject: Subject, serviceId: string, request: PermissionRequest) => GrantResult;
-  onRevoke: (permissionId: string) => void;
+  onRemove: (permissionId: string) => void;
+  onRevoke: (permissionId: string, input: string) => GrantResult;
 };
 
 const subjectName = (subject: Subject, config: Config): string => {
@@ -41,15 +42,18 @@ const statusLabel: Record<PermissionStatus, string> = {
   active: "Действует",
   upcoming: "Ещё не действует",
   expired: "Разрешение истекло",
+  revoked: "Отозвано",
 };
 
-export const PermissionsPanel = ({ config, rows, onGrant, onRevoke }: Props) => {
+export const PermissionsPanel = ({ config, rows, onGrant, onRemove, onRevoke }: Props) => {
   const [subjectValue, setSubjectValue] = useState("");
   const [serviceId, setServiceId] = useState("");
   const [message, setMessage] = useState("");
   const [mode, setMode] = useState<PermissionRequest["kind"] | "">("");
   const [firstDay, setFirstDay] = useState("");
   const [lastDay, setLastDay] = useState("");
+  const [revokedAt, setRevokedAt] = useState("");
+  const revokedAtInput = useRef<HTMLInputElement>(null);
 
   const subject = toSubject(subjectValue);
 
@@ -71,6 +75,15 @@ export const PermissionsPanel = ({ config, rows, onGrant, onRevoke }: Props) => 
         <Title order={2} size="h3">
           Разрешения
         </Title>
+        <TextInput
+          ref={revokedAtInput}
+          type="datetime-local"
+          label="Момент отзыва (UTC)"
+          description="Если пусто — время проверки или текущие часы"
+          data-testid="permission-revoked-at"
+          value={revokedAt}
+          onChange={(event) => setRevokedAt(event.currentTarget.value)}
+        />
         {rows.map(({ permission, status, dates }) => (
           <Group
             key={permission.id}
@@ -82,15 +95,39 @@ export const PermissionsPanel = ({ config, rows, onGrant, onRevoke }: Props) => 
               <Text size="sm" c="dimmed">
                 {`#${permission.id} · ${dates ? `На период ${dates.firstDay} — ${dates.lastDay} UTC` : "Бессрочно"} · ${statusLabel[status]}`}
               </Text>
+              {permission.revokedAt !== undefined && (
+                <Text size="sm" c="dimmed">
+                  {status === "revoked" ? "Отзыв" : "Запланирован отзыв"}: {permission.revokedAt}{" "}
+                  (UTC)
+                </Text>
+              )}
             </div>
-            <Button
-              variant="default"
-              size="xs"
-              data-testid={`permission-remove-${permission.id}`}
-              onClick={() => onRevoke(permission.id)}
-            >
-              Удалить
-            </Button>
+            <Group>
+              {permission.validity.kind === "period" && permission.revokedAt === undefined && (
+                <Button
+                  size="xs"
+                  data-testid={`permission-revoke-${permission.id}`}
+                  onClick={() => {
+                    if (revokedAtInput.current?.validity.badInput) {
+                      setMessage("Момент отзыва недействителен");
+                      return;
+                    }
+                    const result = onRevoke(permission.id, revokedAt);
+                    setMessage(result.ok ? "Разрешение отозвано" : result.message);
+                  }}
+                >
+                  Отозвать
+                </Button>
+              )}
+              <Button
+                variant="default"
+                size="xs"
+                data-testid={`permission-remove-${permission.id}`}
+                onClick={() => onRemove(permission.id)}
+              >
+                Удалить
+              </Button>
+            </Group>
           </Group>
         ))}
         <Group align="flex-end">
