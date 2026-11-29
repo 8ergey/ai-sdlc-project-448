@@ -42,6 +42,231 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe.each([0, 1])("защита отзыва для субъекта %s", (permissionIndex) => {
+  it.each([
+    ["v3 без отзыва", 3, undefined],
+    ["v3 с более поздним отзывом", 3, "2027-12-11T09:00:00.000Z"],
+    ["v3 с более ранним отзывом", 3, "2027-12-09T09:00:00.000Z"],
+    ["v2 без отзыва", 2, undefined],
+    ["v2 с неизвестным полем отзыва", 2, "2027-12-10T09:00:00.000Z"],
+    ["v1 с преобразованием в бессрочное", 1, undefined],
+    ["v1 с неизвестным полем отзыва", 1, "2027-12-10T09:00:00.000Z"],
+  ])("импорт снимка до отзыва сохраняет отказ после отзыва: %s", (_, version, revokedAt) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    clock("2027-12-01T12:00:00.000Z");
+    localStorage.setItem(
+      STORAGE_KEY,
+      exportConfig({
+        users: [seedConfig.users[0]],
+        groups: [seedConfig.groups[0]],
+        services: [seedConfig.services[0]],
+        permissions: [
+          {
+            ...seedConfig.permissions[permissionIndex],
+            validity: timedConfig.permissions[0].validity,
+          },
+        ],
+      }),
+    );
+    const { result, workspace } = renderSimulator();
+    act(() => workspace().selectEvaluationTime("2027-12-11T12:00"));
+    const id = seedConfig.permissions[permissionIndex].id;
+    const exported = workspace().exportJson();
+    expect(workspace().checkAccess("anna", "ledger").granted).toBe(true);
+    act(() => expect(workspace().revokePermission(id, "2027-12-10T09:00")).toEqual({ ok: true }));
+    expect(workspace().checkAccess("anna", "ledger").granted).toBe(false);
+    const current = workspace().config;
+    const saved = localStorage.getItem(STORAGE_KEY);
+    const currentExport = workspace().exportJson();
+    const access = workspace().checkAccess("anna", "ledger");
+    const file = JSON.parse(exported);
+    file.version = version;
+    file.users[0].name = "Имя из старого снимка";
+    if (revokedAt !== undefined) file.permissions[0].revokedAt = revokedAt;
+    act(() =>
+      expect(result.current.importJson(JSON.stringify(file))).toEqual({
+        status: "error",
+        errors: [`permissions[0]: импорт не может отменить или перенести отзыв разрешения «${id}»`],
+      }),
+    );
+    expect(workspace().checkAccess("anna", "ledger").granted).toBe(false);
+    expect(workspace().evaluationTime).toBe("2027-12-11T12:00");
+    expect(workspace().config).toEqual(current);
+    expect(workspace().exportJson()).toBe(currentExport);
+    expect(workspace().checkAccess("anna", "ledger")).toEqual(access);
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
+    expect(result.current.migrationSource).toBeNull();
+  });
+});
+
+describe("атомарность импорта при назначенном отзыве", () => {
+  const revokedAt = "2027-12-10T09:00:12.345Z";
+  const revokedConfig: Config = {
+    ...seedConfig,
+    permissions: seedConfig.permissions.slice(0, 2).map((permission) => ({
+      ...permission,
+      validity: timedConfig.permissions[0].validity,
+      revokedAt,
+    })),
+  };
+
+  it("собирает все конфликты по позициям файла, не применяя соседние корректные изменения", () => {
+    localStorage.setItem(STORAGE_KEY, exportConfig(revokedConfig));
+    const { result, workspace, unmount } = renderSimulator();
+    act(() => workspace().selectEvaluationTime("2027-12-11T12:00"));
+    const before = workspace().exportJson();
+    const access = workspace().checkAccess("anna", "ledger");
+    const file = {
+      ...revokedConfig,
+      users: [...revokedConfig.users].reverse(),
+      groups: revokedConfig.groups.map((group) => ({ ...group, name: "Из файла" })),
+      services: [...revokedConfig.services, { id: "new", name: "Новый сервис" }],
+      permissions: [
+        seedConfig.permissions[4],
+        { ...revokedConfig.permissions[1], revokedAt: "2027-12-11T00:00:00.000Z" },
+        { ...seedConfig.permissions[0], validity: timedConfig.permissions[0].validity },
+        seedConfig.permissions[2],
+      ],
+    };
+    act(() =>
+      expect(result.current.importJson(exportConfig(file))).toEqual({
+        status: "error",
+        errors: [
+          "permissions[1]: импорт не может отменить или перенести отзыв разрешения «p2»",
+          "permissions[2]: импорт не может отменить или перенести отзыв разрешения «p1»",
+        ],
+      }),
+    );
+    expect(workspace().config).toEqual(revokedConfig);
+    expect(workspace().exportJson()).toBe(before);
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(before);
+    expect(workspace().evaluationTime).toBe("2027-12-11T12:00");
+    expect(workspace().checkAccess("anna", "ledger")).toEqual(access);
+    unmount();
+    const restarted = renderSimulator();
+    act(() => restarted.workspace().selectEvaluationTime("2027-12-11T12:00"));
+    expect(restarted.workspace().exportJson()).toBe(before);
+    expect(restarted.workspace().checkAccess("anna", "ledger")).toEqual(access);
+  });
+
+  it("принимает совпадающий точный отзыв с полной заменой и независимым источником", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    localStorage.setItem(STORAGE_KEY, exportConfig(revokedConfig));
+    const { result, workspace } = renderSimulator();
+    const file: Config = {
+      ...revokedConfig,
+      users: revokedConfig.users.map((user) => ({ ...user, name: "Из файла" })),
+      permissions: [
+        revokedConfig.permissions[0],
+        { ...seedConfig.permissions[1], id: "independent" },
+      ],
+    };
+    act(() => expect(result.current.importJson(exportConfig(file))).toEqual({ status: "applied" }));
+    expect(workspace().config).toEqual(file);
+    expect(workspace().exportJson()).toBe(exportConfig(file));
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(exportConfig(file));
+    clock("2027-12-10T09:00:12.344Z");
+    act(() => workspace().checkNow());
+    expect(workspace().checkAccess("anna", "ledger").sources).toEqual([
+      { kind: "direct", permissionId: "p1" },
+      { kind: "group", permissionId: "independent", groupId: "accounting" },
+    ]);
+    clock(revokedAt);
+    act(() => workspace().checkNow());
+    expect(workspace().checkAccess("anna", "ledger").sources).toEqual([
+      { kind: "group", permissionId: "independent", groupId: "accounting" },
+    ]);
+    expect(workspace().checkAccess("anna", "ledger").inactiveSources).toEqual([
+      { kind: "direct", permissionId: "p1", reason: "revoked" },
+    ]);
+  });
+
+  it.each([1, 2, 3])("отсутствующие ID допускают пустую конфигурацию v%s", (version) => {
+    localStorage.setItem(STORAGE_KEY, exportConfig(revokedConfig));
+    const { result, workspace } = renderSimulator();
+    const empty: Config = { users: [], groups: [], services: [], permissions: [] };
+    act(() =>
+      expect(result.current.importJson(JSON.stringify({ version, ...empty }))).toEqual({
+        status: version === 1 ? "confirmation-required" : "applied",
+      }),
+    );
+    if (version === 1) act(() => result.current.confirmMigration());
+    expect(workspace().config).toEqual(empty);
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(exportConfig(empty));
+    expect(workspace().checkAccess("anna", "ledger").granted).toBe(false);
+  });
+
+  it.each(["ссылка", "срок"])(
+    "неверный файл (%s) сохраняет отзывы, экспорт и момент проверки",
+    (kind) => {
+      localStorage.setItem(STORAGE_KEY, exportConfig(revokedConfig));
+      const { result, workspace } = renderSimulator();
+      act(() => workspace().selectEvaluationTime("2027-12-11T12:00"));
+      const before = workspace().exportJson();
+      const invalid =
+        kind === "ссылка"
+          ? { ...seedConfig.permissions[4], serviceId: "missing" }
+          : {
+              ...seedConfig.permissions[4],
+              validity: {
+                kind: "period",
+                startsAt: "2027-02-30T00:00:00.000Z",
+                endsAt: "2027-12-14T00:00:00.000Z",
+              },
+            };
+      act(() =>
+        expect(
+          result.current.importJson(
+            JSON.stringify({
+              version: 3,
+              ...revokedConfig,
+              users: revokedConfig.users.map((user) => ({ ...user, name: "Из файла" })),
+              permissions: [...revokedConfig.permissions, invalid],
+            }),
+          ),
+        ).toEqual({ status: "error", errors: [expect.stringContaining("permissions[2]")] }),
+      );
+      expect(workspace().config).toEqual(revokedConfig);
+      expect(workspace().exportJson()).toBe(before);
+      expect(localStorage.getItem(STORAGE_KEY)).toBe(before);
+      expect(workspace().evaluationTime).toBe("2027-12-11T12:00");
+      expect(workspace().checkAccess("anna", "ledger").granted).toBe(false);
+    },
+  );
+});
+
+it("повторно проверяет отзыв после выбора v1 перед подтверждением", () => {
+  localStorage.setItem(STORAGE_KEY, exportConfig(timedConfig));
+  const { result, workspace } = renderSimulator();
+  act(() => workspace().selectEvaluationTime("2027-12-11T12:00"));
+  act(() =>
+    expect(
+      result.current.importJson(
+        JSON.stringify({
+          version: 1,
+          ...timedConfig,
+        }),
+      ),
+    ).toEqual({ status: "confirmation-required" }),
+  );
+  expect(result.current.migrationSource).toBe("file");
+  act(() => expect(workspace().revokePermission("p2", "2027-12-10T09:00")).toEqual({ ok: true }));
+  const current = workspace().config;
+  const before = workspace().exportJson();
+  act(() =>
+    expect(result.current.confirmMigration()).toEqual({
+      status: "error",
+      errors: ["permissions[0]: импорт не может отменить или перенести отзыв разрешения «p2»"],
+    }),
+  );
+  expect(result.current.migrationSource).toBeNull();
+  expect(workspace().config).toEqual(current);
+  expect(workspace().exportJson()).toBe(before);
+  expect(localStorage.getItem(STORAGE_KEY)).toBe(before);
+  expect(workspace().evaluationTime).toBe("2027-12-11T12:00");
+  expect(workspace().checkAccess("anna", "ledger").granted).toBe(false);
+});
+
 describe("часы симулятора", () => {
   it("проверка сейчас сохраняет одно показание даже при меняющихся часах", () => {
     localStorage.setItem(STORAGE_KEY, exportConfig(timedConfig));

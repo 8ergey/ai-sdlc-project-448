@@ -87,8 +87,7 @@ export const ConfigTransfer = ({
                   size="compact-sm"
                   disabled={reading}
                   onClick={() => {
-                    confirmMigration();
-                    setOutcome({ status: "applied" });
+                    setOutcome(confirmMigration());
                   }}
                 >
                   Преобразовать

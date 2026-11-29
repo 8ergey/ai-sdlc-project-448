@@ -74,7 +74,7 @@ export type Simulator = {
   workspace: Workspace | null;
   startupErrors: string[];
   migrationSource: "storage" | "file" | null;
-  confirmMigration: () => void;
+  confirmMigration: () => ImportResult;
   cancelMigration: () => void;
   importJson: (text: string) => ImportResult;
 };
@@ -98,6 +98,21 @@ const describePermission = (permission: Permission, at: Date): PermissionRow => 
   };
 };
 
+const revocationImportErrors = (current: Config | null, next: Config): string[] => {
+  const revocations = new Map(
+    current?.permissions
+      .filter((permission) => permission.revokedAt !== undefined)
+      .map((permission) => [permission.id, permission.revokedAt]),
+  );
+  return next.permissions.flatMap((permission, index) =>
+    revocations.has(permission.id) && revocations.get(permission.id) !== permission.revokedAt
+      ? [
+          `permissions[${index}]: импорт не может отменить или перенести отзыв разрешения «${permission.id}»`,
+        ]
+      : [],
+  );
+};
+
 export const useSimulator = (): Simulator => {
   const [loaded, setLoaded] = useState(() => loadConfig());
   const [evaluationDate, setEvaluationDate] = useState<Date | null>(null);
@@ -110,6 +125,13 @@ export const useSimulator = (): Simulator => {
     setLoaded({ status: "ready", config: next });
     setNow(at);
     saveConfig(next);
+  };
+  const applyImport = (next: Config): ImportResult => {
+    const errors = revocationImportErrors(config, next);
+    setPendingFile(null);
+    if (errors.length > 0) return { status: "error", errors };
+    replace(next);
+    return { status: "applied" };
   };
 
   const workspace: Workspace | null =
@@ -166,9 +188,9 @@ export const useSimulator = (): Simulator => {
     confirmMigration: () => {
       const legacy = pendingFile ?? (loaded.status === "legacy" ? loaded.legacy : null);
       if (legacy !== null) {
-        replace(convertLegacyConfig(legacy));
-        setPendingFile(null);
+        return applyImport(convertLegacyConfig(legacy));
       }
+      return { status: "error", errors: ["Нет конфигурации для преобразования"] };
     },
     cancelMigration: () => {
       if (pendingFile !== null) {
@@ -187,12 +209,15 @@ export const useSimulator = (): Simulator => {
         return { status: "error", errors: result.errors };
       }
       if ("legacy" in result) {
+        const errors = revocationImportErrors(config, convertLegacyConfig(result.legacy));
+        if (errors.length > 0) {
+          setPendingFile(null);
+          return { status: "error", errors };
+        }
         setPendingFile(result.legacy);
         return { status: "confirmation-required" };
       }
-      replace(result.config);
-      setPendingFile(null);
-      return { status: "applied" };
+      return applyImport(result.config);
     },
   };
 };
