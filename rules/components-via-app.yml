@@ -1,0 +1,11 @@
+id: components-via-app
+language: Tsx
+severity: error
+message: «Получите доменные данные и типы через src/app»
+files:
+  - src/components/**/*.tsx
+rule:
+  kind: import_statement
+  has:
+    field: source
+    regex: /domain/

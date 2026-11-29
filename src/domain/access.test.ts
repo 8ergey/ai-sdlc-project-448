@@ -46,7 +46,152 @@ const config: Config = {
 
 const at = new Date("2026-10-06T12:00:00Z");
 
+describe.each(["user", "group"] as const)("точное объяснение %s", (type) => {
+  const validity = {
+    kind: "period" as const,
+    startsAt: "2026-03-01T00:00:00.000Z",
+    endsAt: "2026-03-11T00:00:00.000Z",
+  };
+  const permission = {
+    id: "boundary",
+    subject: { type, id: type === "user" ? "anna" : "accounting" },
+    serviceId: "ledger",
+    validity,
+  };
+  const check = (iso: string, record = permission) =>
+    calculateAccess(
+      { ...config, permissions: [record] },
+      { userId: "anna", serviceId: "ledger", at: new Date(iso) },
+    );
+  it.each([
+    ["2026-02-28T23:59:59.999Z", "upcoming", false],
+    ["2026-03-01T00:00:00.000Z", "active", true],
+    ["2026-03-10T23:59:59.999Z", "active", true],
+    ["2026-03-11T00:00:00.000Z", "expired", false],
+  ])("на границе %s возвращает %s", (iso, status, granted) => {
+    const result = check(iso);
+    expect(result.evaluatedAt).toBe(iso);
+    expect(result.explanation[0].status).toBe(status);
+    expect(result.granted).toBe(granted);
+    expect(result.sources).toHaveLength(granted ? 1 : 0);
+    expect(result.explanation[0].validity).toEqual(validity);
+  });
+  it("возвращается к прошлому и сохраняет отзыв после исходного конца", () => {
+    const revokedAt = "2026-03-05T09:00:12.345Z";
+    const record = { ...permission, revokedAt };
+    for (const [iso, status, granted] of [
+      ["2026-03-05T09:00:12.344Z", "active", true],
+      [revokedAt, "revoked", false],
+      ["2026-03-11T00:00:00.000Z", "revoked", false],
+      ["2026-03-05T09:00:12.344Z", "active", true],
+    ] as const) {
+      const result = check(iso, record);
+      expect(result.evaluatedAt).toBe(iso);
+      expect(result.explanation[0]).toMatchObject({ validity, revokedAt, status });
+      expect(result.granted).toBe(granted);
+      expect(result.sources).toHaveLength(granted ? 1 : 0);
+    }
+  });
+  it("отзыв с начала не создаёт действующий интервал", () => {
+    const record = { ...permission, revokedAt: validity.startsAt };
+    expect(
+      ["2026-02-28T23:59:59.999Z", validity.startsAt, "2026-03-12T00:00:00.000Z"].map((iso) => {
+        const result = check(iso, record);
+        expect(result.granted).toBe(false);
+        expect(result.sources).toEqual([]);
+        return result.explanation[0].status;
+      }),
+    ).toEqual(["upcoming", "revoked", "revoked"]);
+  });
+  it.each(["1900-01-01T00:00:00.001Z", "+010000-01-01T12:34:56.789Z"])(
+    "бессрочное активно в %s",
+    (iso) => {
+      const result = calculateAccess(
+        { ...config, permissions: [{ ...permission, validity: { kind: "permanent" } }] },
+        { userId: "anna", serviceId: "ledger", at: new Date(iso) },
+      );
+      expect(result.evaluatedAt).toBe(iso);
+      expect(result.explanation[0].status).toBe("active");
+      expect(result.sources).toHaveLength(1);
+      expect(result.granted).toBe(true);
+    },
+  );
+});
+
 describe("calculateAccess", () => {
+  it("возвращает полный разбор сохранённых разрешений пары без изменения снимка", () => {
+    const period = {
+      kind: "period" as const,
+      startsAt: "2026-03-01T00:00:00.000Z",
+      endsAt: "2026-03-11T00:00:00.000Z",
+    };
+    const snapshot: Config = {
+      ...config,
+      permissions: [
+        { ...config.permissions[1], id: "g1" },
+        {
+          ...config.permissions[3],
+          id: "d1",
+          serviceId: "ledger",
+          validity: period,
+          revokedAt: "2026-03-05T09:00:12.345Z",
+        },
+        { ...config.permissions[1], id: "g2", validity: period },
+        { ...config.permissions[3], id: "d2", serviceId: "ledger" },
+        ...config.permissions,
+      ],
+    };
+    const before = structuredClone(snapshot);
+    const result = calculateAccess(snapshot, {
+      userId: "anna",
+      serviceId: "ledger",
+      at: new Date("2026-03-06T10:11:12.345Z"),
+    });
+    expect(result).toEqual({
+      evaluatedAt: "2026-03-06T10:11:12.345Z",
+      granted: true,
+      sources: [
+        { kind: "direct", permissionId: "d2" },
+        { kind: "group", permissionId: "g1", groupId: "accounting" },
+        { kind: "group", permissionId: "g2", groupId: "accounting" },
+        { kind: "group", permissionId: "p2", groupId: "accounting" },
+      ],
+      inactiveSources: [{ kind: "direct", permissionId: "d1", reason: "revoked" }],
+      explanation: [
+        {
+          kind: "direct",
+          permissionId: "d1",
+          validity: period,
+          revokedAt: "2026-03-05T09:00:12.345Z",
+          status: "revoked",
+        },
+        { kind: "direct", permissionId: "d2", validity: { kind: "permanent" }, status: "active" },
+        {
+          kind: "group",
+          permissionId: "g1",
+          groupId: "accounting",
+          validity: { kind: "permanent" },
+          status: "active",
+        },
+        {
+          kind: "group",
+          permissionId: "g2",
+          groupId: "accounting",
+          validity: period,
+          status: "active",
+        },
+        {
+          kind: "group",
+          permissionId: "p2",
+          groupId: "accounting",
+          validity: { kind: "permanent" },
+          status: "active",
+        },
+      ],
+    });
+    expect(snapshot).toEqual(before);
+  });
+
   it.each(["user", "group"] as const)("считает границы периода по at для %s", (type) => {
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
@@ -121,6 +266,33 @@ describe("calculateAccess", () => {
 
     expect(result).toEqual({
       granted: true,
+      evaluatedAt: "2026-10-06T12:00:00.000Z",
+      explanation: [
+        { kind: "direct", permissionId: "p4", status: "active", validity: { kind: "permanent" } },
+        { kind: "direct", permissionId: "expired", status: "expired", validity: expired },
+        { kind: "direct", permissionId: "d2", status: "active", validity: { kind: "permanent" } },
+        {
+          kind: "group",
+          permissionId: "p3",
+          groupId: "support",
+          status: "active",
+          validity: { kind: "permanent" },
+        },
+        {
+          kind: "group",
+          permissionId: "upcoming",
+          groupId: "support",
+          status: "upcoming",
+          validity: upcoming,
+        },
+        {
+          kind: "group",
+          permissionId: "g2",
+          groupId: "support",
+          status: "active",
+          validity: { kind: "permanent" },
+        },
+      ],
       sources: [
         { kind: "direct", permissionId: "p4" },
         { kind: "direct", permissionId: "d2" },
@@ -193,7 +365,13 @@ describe("calculateAccess", () => {
   it("не даёт доступ без разрешений", () => {
     const result = calculateAccess(config, { userId: "vera", serviceId: "ledger", at });
 
-    expect(result).toEqual({ granted: false, sources: [], inactiveSources: [] });
+    expect(result).toEqual({
+      granted: false,
+      sources: [],
+      inactiveSources: [],
+      explanation: [],
+      evaluatedAt: "2026-10-06T12:00:00.000Z",
+    });
   });
 
   it("не берёт разрешения чужих групп и других сервисов", () => {
@@ -210,7 +388,13 @@ describe("calculateAccess", () => {
       { userId: "anna", serviceId: "ledger", at },
     );
 
-    expect(result).toEqual({ granted: false, sources: [], inactiveSources: [] });
+    expect(result).toEqual({
+      granted: false,
+      sources: [],
+      inactiveSources: [],
+      explanation: [],
+      evaluatedAt: "2026-10-06T12:00:00.000Z",
+    });
   });
 
   it("принимает момент расчёта параметром и даёт тот же ответ в любое время", () => {
@@ -225,7 +409,9 @@ describe("calculateAccess", () => {
       at: new Date("2040-01-01T00:00:00Z"),
     });
 
-    expect(early).toEqual(late);
+    expect(early.evaluatedAt).toBe("2020-01-01T00:00:00.000Z");
+    expect(late.evaluatedAt).toBe("2040-01-01T00:00:00.000Z");
+    expect({ ...early, evaluatedAt: late.evaluatedAt }).toEqual(late);
   });
 });
 
@@ -288,6 +474,54 @@ it.each(["user", "group"] as const)(
     expect(check("2026-03-01T08:59:59.999Z").sources).toHaveLength(3);
     expect(check(revoked.revokedAt)).toEqual({
       granted: true,
+      evaluatedAt: "2026-03-01T09:00:00.000Z",
+      explanation:
+        type === "user"
+          ? [
+              {
+                kind: "direct",
+                permissionId: "p4",
+                status: "revoked",
+                validity: revoked.validity,
+                revokedAt: revoked.revokedAt,
+              },
+              {
+                kind: "direct",
+                permissionId: "second",
+                status: "active",
+                validity: { kind: "permanent" },
+              },
+              {
+                kind: "group",
+                permissionId: "p3",
+                groupId: "support",
+                status: "active",
+                validity: { kind: "permanent" },
+              },
+            ]
+          : [
+              {
+                kind: "direct",
+                permissionId: "second",
+                status: "active",
+                validity: { kind: "permanent" },
+              },
+              {
+                kind: "group",
+                permissionId: "p3",
+                groupId: "support",
+                status: "active",
+                validity: { kind: "permanent" },
+              },
+              {
+                kind: "group",
+                permissionId: "p4",
+                groupId: "accounting",
+                status: "revoked",
+                validity: revoked.validity,
+                revokedAt: revoked.revokedAt,
+              },
+            ],
       sources: [
         { kind: "direct", permissionId: "second" },
         { kind: "group", permissionId: "p3", groupId: "support" },
@@ -347,6 +581,17 @@ it("отзыв одной из двух пересекающихся време�
   for (const at of [first.revokedAt, "2026-03-03T12:00:00.000Z"]) {
     expect(check(at)).toEqual({
       granted: true,
+      evaluatedAt: at,
+      explanation: [
+        {
+          kind: "direct",
+          permissionId: "p4",
+          status: "revoked",
+          validity: first.validity,
+          revokedAt: "2026-03-02T09:00:00.000Z",
+        },
+        { kind: "direct", permissionId: "second", status: "active", validity: second.validity },
+      ],
       sources: [{ kind: "direct", permissionId: "second" }],
       inactiveSources: [{ kind: "direct", permissionId: "p4", reason: "revoked" }],
     });

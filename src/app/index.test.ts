@@ -39,9 +39,60 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
 });
 
 describe("часы симулятора", () => {
+  it("проверка сейчас сохраняет одно показание даже при меняющихся часах", () => {
+    localStorage.setItem(STORAGE_KEY, exportConfig(timedConfig));
+    const { workspace } = renderSimulator();
+    act(() => workspace().selectEvaluationTime("2027-12-10T09:00"));
+    let nextMoment = Date.parse("2027-12-14T00:00:00.123Z");
+    vi.stubGlobal(
+      "Date",
+      class extends Date {
+        constructor(value?: string | number) {
+          super(value === undefined ? nextMoment++ : value);
+        }
+      },
+    );
+    act(() => workspace().checkNow());
+    expect(workspace().checkAccess("anna", "ledger").evaluatedAt).toBe("2027-12-14T00:00:00.123Z");
+    expect(workspace().permissionRowsAt).toBe("2027-12-14T00:00:00.123Z");
+    expect(workspace().checkAccess("anna", "ledger").explanation[0].status).toBe("expired");
+    expect(workspace().permissionRows[0].status).toBe("expired");
+  });
+
+  it("передаёт выбранный момент в объяснение, а панель и проверку сейчас связывает с одним свежим показанием", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    clock("2027-12-20T12:34:56.789Z");
+    localStorage.setItem(STORAGE_KEY, exportConfig(timedConfig));
+    const { workspace } = renderSimulator();
+    act(() => workspace().selectEvaluationTime("2027-12-10T09:00"));
+    const past = workspace().checkAccess("anna", "ledger");
+    expect(past.evaluatedAt).toBe("2027-12-10T09:00:00.000Z");
+    expect(past.granted).toBe(true);
+    expect(past.explanation).toEqual([
+      {
+        kind: "group",
+        permissionId: "p2",
+        groupId: "accounting",
+        status: "active",
+        validity: timedConfig.permissions[0].validity,
+      },
+    ]);
+    expect(workspace().permissionRowsAt).toBe("2027-12-20T12:34:56.789Z");
+    expect(workspace().permissionRows[0].status).toBe("expired");
+    clock("2027-12-14T00:00:00.123Z");
+    act(() => workspace().checkNow());
+    const present = workspace().checkAccess("anna", "ledger");
+    expect(workspace().evaluationTime).toBe("");
+    expect(present.evaluatedAt).toBe("2027-12-14T00:00:00.123Z");
+    expect(workspace().permissionRowsAt).toBe(present.evaluatedAt);
+    expect(present.explanation[0].status).toBe("expired");
+    expect(present.granted).toBe(false);
+  });
+
   it.each([
     ["", "", "первую и последнюю"],
     ["", "2027-12-09", "первую"],
@@ -151,6 +202,21 @@ describe("преобразование и восстановление конф�
     const atPresent = first.workspace().checkAccess("anna", "ledger");
     expect(atPresent).toEqual({
       granted: false,
+      evaluatedAt: "2027-12-08T12:00:00.000Z",
+      explanation: [
+        {
+          kind: "direct",
+          permissionId: "p1",
+          status: "expired",
+          validity: expired.permissions[0].validity,
+        },
+        {
+          kind: "direct",
+          permissionId: "overlap",
+          status: "expired",
+          validity: expired.permissions[1].validity,
+        },
+      ],
       sources: [],
       inactiveSources: [
         { kind: "direct", permissionId: "p1", reason: "expired" },
@@ -161,6 +227,21 @@ describe("преобразование и восстановление конф�
     const atPast = first.workspace().checkAccess("anna", "ledger");
     expect(atPast).toEqual({
       granted: true,
+      evaluatedAt: "2000-02-29T00:00:00.000Z",
+      explanation: [
+        {
+          kind: "direct",
+          permissionId: "p1",
+          status: "active",
+          validity: expired.permissions[0].validity,
+        },
+        {
+          kind: "direct",
+          permissionId: "overlap",
+          status: "active",
+          validity: expired.permissions[1].validity,
+        },
+      ],
       sources: [
         { kind: "direct", permissionId: "p1" },
         { kind: "direct", permissionId: "overlap" },
@@ -354,6 +435,17 @@ describe("команда досрочного отзыва", () => {
       act(() => workspace().selectEvaluationTime(input));
       expect(workspace().checkAccess("anna", "ledger")).toEqual({
         granted: false,
+        evaluatedAt: revokedAt,
+        explanation: [
+          {
+            kind: "group",
+            groupId: "accounting",
+            permissionId: "p2",
+            status: "revoked",
+            validity: timedConfig.permissions[0].validity,
+            revokedAt,
+          },
+        ],
         sources: [],
         inactiveSources: [
           { kind: "group", groupId: "accounting", permissionId: "p2", reason: "revoked" },
@@ -542,6 +634,23 @@ it.each(["2027-12-10T00:00:00.000Z", "2027-12-10T09:00:12.345Z"])(
     const atBoundary = first.workspace().checkAccess("anna", "ledger");
     expect(atBoundary).toEqual({
       granted: true,
+      evaluatedAt: revokedAt,
+      explanation: [
+        {
+          kind: "direct",
+          permissionId: "p1",
+          status: "revoked",
+          validity: config.permissions[0].validity,
+          revokedAt,
+        },
+        {
+          kind: "group",
+          permissionId: "p2",
+          groupId: "accounting",
+          status: "active",
+          validity: { kind: "permanent" },
+        },
+      ],
       sources: [{ kind: "group", groupId: "accounting", permissionId: "p2" }],
       inactiveSources: [{ kind: "direct", permissionId: "p1", reason: "revoked" }],
     });
