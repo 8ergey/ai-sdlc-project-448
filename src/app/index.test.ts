@@ -51,7 +51,7 @@ describe.each([0, 1])("защита отзыва для субъекта %s", (p
     ["v2 с неизвестным полем отзыва", 2, "2027-12-10T09:00:00.000Z"],
     ["v1 с преобразованием в бессрочное", 1, undefined],
     ["v1 с неизвестным полем отзыва", 1, "2027-12-10T09:00:00.000Z"],
-  ])("импорт снимка до отзыва сохраняет отказ после отзыва: %s", (_, version, revokedAt) => {
+  ])("импорт снимка до отзыва сохраняет отсутствие доступа: %s", (_, version, revokedAt) => {
     vi.useFakeTimers({ toFake: ["Date"] });
     clock("2027-12-01T12:00:00.000Z");
     localStorage.setItem(
@@ -84,17 +84,34 @@ describe.each([0, 1])("защита отзыва для субъекта %s", (p
     file.users[0].name = "Имя из старого снимка";
     if (revokedAt !== undefined) file.permissions[0].revokedAt = revokedAt;
     act(() =>
-      expect(result.current.importJson(JSON.stringify(file))).toEqual({
-        status: "error",
-        errors: [`permissions[0]: импорт не может отменить или перенести отзыв разрешения «${id}»`],
-      }),
+      expect(result.current.importJson(JSON.stringify(file))).toEqual(
+        version === 1
+          ? {
+              status: "error",
+              errors: [
+                `permissions[0]: разрешение «${id}» уже отозвано; изменён субъект, сервис или срок`,
+              ],
+            }
+          : { status: "confirmation-required" },
+      ),
     );
-    expect(workspace().checkAccess("anna", "ledger").granted).toBe(false);
-    expect(workspace().evaluationTime).toBe("2027-12-11T12:00");
     expect(workspace().config).toEqual(current);
     expect(workspace().exportJson()).toBe(currentExport);
-    expect(workspace().checkAccess("anna", "ledger")).toEqual(access);
     expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
+    if (version !== 1) act(() => result.current.confirmImport());
+    expect(workspace().checkAccess("anna", "ledger").granted).toBe(false);
+    expect(workspace().evaluationTime).toBe("2027-12-11T12:00");
+    const expected =
+      version === 1
+        ? current
+        : {
+            ...current,
+            users: current.users.map((u) => ({ ...u, name: "Имя из старого снимка" })),
+          };
+    expect(workspace().config).toEqual(expected);
+    expect(workspace().exportJson()).toBe(exportConfig(expected));
+    expect(workspace().checkAccess("anna", "ledger")).toEqual(access);
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(exportConfig(expected));
     expect(result.current.migrationSource).toBeNull();
   });
 });
@@ -123,8 +140,16 @@ describe("атомарность импорта при назначенном о
       services: [...revokedConfig.services, { id: "new", name: "Новый сервис" }],
       permissions: [
         seedConfig.permissions[4],
-        { ...revokedConfig.permissions[1], revokedAt: "2027-12-11T00:00:00.000Z" },
-        { ...seedConfig.permissions[0], validity: timedConfig.permissions[0].validity },
+        {
+          ...revokedConfig.permissions[1],
+          serviceId: "mail",
+          revokedAt: "2027-12-11T00:00:00.000Z",
+        },
+        {
+          ...seedConfig.permissions[0],
+          serviceId: "mail",
+          validity: timedConfig.permissions[0].validity,
+        },
         seedConfig.permissions[2],
       ],
     };
@@ -132,8 +157,8 @@ describe("атомарность импорта при назначенном о
       expect(result.current.importJson(exportConfig(file))).toEqual({
         status: "error",
         errors: [
-          "permissions[1]: импорт не может отменить или перенести отзыв разрешения «p2»",
-          "permissions[2]: импорт не может отменить или перенести отзыв разрешения «p1»",
+          "permissions[1]: разрешение «p2» уже отозвано; изменён субъект, сервис или срок",
+          "permissions[2]: разрешение «p1» уже отозвано; изменён субъект, сервис или срок",
         ],
       }),
     );
@@ -161,7 +186,12 @@ describe("атомарность импорта при назначенном о
         { ...seedConfig.permissions[1], id: "independent" },
       ],
     };
-    act(() => expect(result.current.importJson(exportConfig(file))).toEqual({ status: "applied" }));
+    act(() =>
+      expect(result.current.importJson(exportConfig(file))).toEqual({
+        status: "confirmation-required",
+      }),
+    );
+    act(() => expect(result.current.confirmImport()).toEqual({ status: "applied" }));
     expect(workspace().config).toEqual(file);
     expect(workspace().exportJson()).toBe(exportConfig(file));
     expect(localStorage.getItem(STORAGE_KEY)).toBe(exportConfig(file));
@@ -187,10 +217,10 @@ describe("атомарность импорта при назначенном о
     const empty: Config = { users: [], groups: [], services: [], permissions: [] };
     act(() =>
       expect(result.current.importJson(JSON.stringify({ version, ...empty }))).toEqual({
-        status: version === 1 ? "confirmation-required" : "applied",
+        status: "confirmation-required",
       }),
     );
-    if (version === 1) act(() => result.current.confirmMigration());
+    act(() => result.current.confirmImport());
     expect(workspace().config).toEqual(empty);
     expect(localStorage.getItem(STORAGE_KEY)).toBe(exportConfig(empty));
     expect(workspace().checkAccess("anna", "ledger").granted).toBe(false);
@@ -249,14 +279,14 @@ it("повторно проверяет отзыв после выбора v1 п
       ),
     ).toEqual({ status: "confirmation-required" }),
   );
-  expect(result.current.migrationSource).toBe("file");
+  expect(result.current.importPreview).not.toBeNull();
   act(() => expect(workspace().revokePermission("p2", "2027-12-10T09:00")).toEqual({ ok: true }));
   const current = workspace().config;
   const before = workspace().exportJson();
   act(() =>
-    expect(result.current.confirmMigration()).toEqual({
+    expect(result.current.confirmImport()).toEqual({
       status: "error",
-      errors: ["permissions[0]: импорт не может отменить или перенести отзыв разрешения «p2»"],
+      errors: ["permissions[0]: разрешение «p2» уже отозвано; изменён субъект, сервис или срок"],
     }),
   );
   expect(result.current.migrationSource).toBeNull();
@@ -480,7 +510,12 @@ describe("преобразование и восстановление конф�
     localStorage.setItem(STORAGE_KEY, exportConfig(seedConfig));
     const receiving = renderSimulator();
     expect(receiving.workspace().checkAccess("anna", "ledger").granted).toBe(true);
-    act(() => expect(receiving.result.current.importJson(text)).toEqual({ status: "applied" }));
+    act(() =>
+      expect(receiving.result.current.importJson(text)).toEqual({
+        status: "confirmation-required",
+      }),
+    );
+    act(() => expect(receiving.result.current.confirmImport()).toEqual({ status: "applied" }));
     expect(receiving.workspace().checkAccess("anna", "ledger")).toEqual(atPresent);
     act(() => receiving.workspace().selectEvaluationTime("2000-02-29T00:00"));
     expect(receiving.workspace().checkAccess("anna", "ledger")).toEqual(atPast);
@@ -499,7 +534,8 @@ describe("преобразование и восстановление конф�
     const { result, workspace, unmount } = renderSimulator();
     const empty = { users: [], groups: [], services: [], permissions: [] };
     const text = exportConfig(empty);
-    act(() => expect(result.current.importJson(text)).toEqual({ status: "applied" }));
+    act(() => expect(result.current.importJson(text)).toEqual({ status: "confirmation-required" }));
+    act(() => expect(result.current.confirmImport()).toEqual({ status: "applied" }));
     expect(workspace().config).toEqual(empty);
     expect(workspace().exportJson()).toBe(text);
     expect(localStorage.getItem(STORAGE_KEY)).toBe(text);
@@ -519,8 +555,11 @@ describe("преобразование и восстановление конф�
     expect(result.current.startupErrors).toEqual(["Не удалось прочитать локальное хранилище"]);
     expect(localStorage.getItem(STORAGE_KEY)).toBe(previous);
     act(() =>
-      expect(result.current.importJson(exportConfig(timedConfig))).toEqual({ status: "applied" }),
+      expect(result.current.importJson(exportConfig(timedConfig))).toEqual({
+        status: "confirmation-required",
+      }),
     );
+    act(() => expect(result.current.confirmImport()).toEqual({ status: "applied" }));
     expect(workspace().config).toEqual(timedConfig);
     expect(localStorage.getItem(STORAGE_KEY)).toBe(exportConfig(timedConfig));
     unmount();
@@ -569,10 +608,13 @@ describe("преобразование и восстановление конф�
       expect(result.current.workspace?.exportJson() ?? null).toBe(
         source === "file" ? previous : null,
       );
-      expect(result.current.migrationSource).toBe(source);
+      expect(result.current.migrationSource).toBe(source === "storage" ? "storage" : null);
+      expect(result.current.importPreview !== null).toBe(source === "file");
       expect(localStorage.getItem(STORAGE_KEY)).toBe(previous);
 
-      act(() => result.current.confirmMigration());
+      act(() =>
+        source === "storage" ? result.current.confirmMigration() : result.current.confirmImport(),
+      );
       expect(result.current.migrationSource).toBeNull();
       expect(workspace().exportJson()).toBe(converted);
       expect(localStorage.getItem(STORAGE_KEY)).toBe(converted);
@@ -592,7 +634,9 @@ describe("преобразование и восстановление конф�
         result.current.importJson(legacy);
       });
     }
-    act(() => result.current.cancelMigration());
+    act(() =>
+      source === "storage" ? result.current.cancelMigration() : result.current.cancelImport(),
+    );
 
     expect(result.current.migrationSource).toBeNull();
     expect(result.current.workspace?.exportJson() ?? null).toBe(
@@ -613,7 +657,10 @@ describe("преобразование и восстановление конф�
       expect(localStorage.getItem(STORAGE_KEY)).toBe(broken);
 
       const valid = exportConfig(timedConfig);
-      act(() => expect(result.current.importJson(valid)).toEqual({ status: "applied" }));
+      act(() =>
+        expect(result.current.importJson(valid)).toEqual({ status: "confirmation-required" }),
+      );
+      act(() => expect(result.current.confirmImport()).toEqual({ status: "applied" }));
       expect(result.current.startupErrors).toEqual([]);
       expect(workspace().config).toEqual(timedConfig);
       expect(localStorage.getItem(STORAGE_KEY)).toBe(valid);
@@ -628,7 +675,10 @@ describe("преобразование и восстановление конф�
       throw new Error("quota");
     });
 
-    act(() => expect(result.current.importJson(converted)).toEqual({ status: "applied" }));
+    act(() =>
+      expect(result.current.importJson(converted)).toEqual({ status: "confirmation-required" }),
+    );
+    act(() => expect(result.current.confirmImport()).toEqual({ status: "applied" }));
     expect(workspace().exportJson()).toBe(converted);
     expect(localStorage.getItem(STORAGE_KEY)).toBe(previous);
     unmount();
@@ -743,7 +793,7 @@ it.each([
   expect(workspace().permissionRows[0].status).toBe("revoked");
   expect(JSON.parse(workspace().exportJson()).permissions[0].revokedAt).toBe(revokedAt);
 });
-it("импорт v2 не требует подтверждения и сохраняет порядок, сроки и доступ", () => {
+it("импорт v2 требует подтверждения и сохраняет порядок, сроки и доступ", () => {
   const { result, workspace } = renderSimulator();
   act(() =>
     expect(
@@ -754,8 +804,9 @@ it("импорт v2 не требует подтверждения и сохра
           permissions: timedConfig.permissions.map((p) => ({ ...p, revokedAt: "unknown" })),
         }),
       ),
-    ).toEqual({ status: "applied" }),
+    ).toEqual({ status: "confirmation-required" }),
   );
+  act(() => expect(result.current.confirmImport()).toEqual({ status: "applied" }));
   expect(result.current.migrationSource).toBeNull();
   expect(workspace().config).toEqual(timedConfig);
   act(() => workspace().selectEvaluationTime("2027-12-10T09:00"));
@@ -780,7 +831,7 @@ it("преобразование v1 исключает неизвестные va
       ),
     ).toEqual({ status: "confirmation-required" }),
   );
-  act(() => result.current.confirmMigration());
+  act(() => result.current.confirmImport());
   expect(workspace().config.permissions).toEqual([
     {
       id: "p2",
@@ -891,7 +942,12 @@ it.each(["2027-12-10T00:00:00.000Z", "2027-12-10T09:00:12.345Z"])(
     vi.stubEnv("TZ", "America/New_York");
     localStorage.setItem(STORAGE_KEY, exportConfig(seedConfig));
     const imported = renderSimulator();
-    act(() => expect(imported.result.current.importJson(exported)).toEqual({ status: "applied" }));
+    act(() =>
+      expect(imported.result.current.importJson(exported)).toEqual({
+        status: "confirmation-required",
+      }),
+    );
+    act(() => expect(imported.result.current.confirmImport()).toEqual({ status: "applied" }));
     expect(imported.workspace().checkAccess("anna", "ledger")).toEqual(before);
     expect(imported.workspace().config).toEqual(expected);
     clock(revokedAt);

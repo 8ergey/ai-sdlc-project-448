@@ -75,17 +75,31 @@ it("импорт снимка до отзыва не возвращает дос
   expect(screen.queryByTestId("access-sources")).not.toBeInTheDocument();
   const beforeImport = localStorage.getItem(STORAGE_KEY);
   await upload(exported);
-  await screen.findByTestId(/^import-(error|status)$/);
+  await screen.findByTestId("import-preview-kept-p6");
+  expect(screen.queryByTestId("import-status")).not.toBeInTheDocument();
+  expect(localStorage.getItem(STORAGE_KEY)).toBe(beforeImport);
+  await userEvent.setup().click(screen.getByTestId("import-confirm"));
   expect(screen.getByTestId("access-result")).toHaveTextContent("Доступа нет");
-  expect(screen.getByTestId("import-error")).toHaveTextContent(
-    "permissions[5]: импорт не может отменить или перенести отзыв разрешения «p6»",
-  );
+  expect(screen.getByTestId("import-status")).toHaveTextContent("Конфигурация заменена");
+  expect(screen.queryByTestId("import-preview")).not.toBeInTheDocument();
+  expect(
+    JSON.parse(
+      decodeURIComponent(screen.getByTestId("export-link").getAttribute("href")!).split(
+        "charset=utf-8,",
+      )[1],
+    ).permissions.find((p: { id: string }) => p.id === "p6").revokedAt,
+  ).toBe("2027-12-10T09:00:00.000Z");
+  expect(
+    JSON.parse(localStorage.getItem(STORAGE_KEY)!).permissions.find(
+      (p: { id: string }) => p.id === "p6",
+    ).revokedAt,
+  ).toBe("2027-12-10T09:00:00.000Z");
   expect(screen.getByTestId("evaluation-time")).toHaveValue("2027-12-11T12:00");
   expect(screen.getByTestId("user-select")).toHaveValue("vera");
   expect(screen.getByTestId("service-select")).toHaveValue("ledger");
   expect(screen.queryByTestId("access-sources")).not.toBeInTheDocument();
   expect(screen.queryByTestId("permission-revoke-p6")).not.toBeInTheDocument();
-  expect(screen.queryByTestId("import-status")).not.toBeInTheDocument();
+  expect(screen.getByTestId("import-status")).toBeInTheDocument();
   expect(localStorage.getItem(STORAGE_KEY)).toBe(beforeImport);
   first.unmount();
   renderApp();
@@ -101,6 +115,7 @@ it("импорт снимка до отзыва без текущего отзы
   const { exported } = await grantAndExportPeriod();
   const beforeImport = localStorage.getItem(STORAGE_KEY);
   await upload(exported);
+  await userEvent.setup().click(await screen.findByTestId("import-confirm"));
   expect(await screen.findByTestId("import-status")).toHaveTextContent("Конфигурация заменена");
   expect(screen.queryByTestId("import-error")).not.toBeInTheDocument();
   expect(screen.getByTestId("access-result")).toHaveTextContent("Доступ есть");
@@ -184,7 +199,7 @@ it("показывает конфликт вместо успеха при от�
     target: { value: "2027-12-11T12:00" },
   });
   await upload(JSON.stringify({ version: 1, ...config }));
-  await screen.findByTestId("migration-confirmation");
+  await screen.findByTestId("import-preview");
   fireEvent.change(screen.getByTestId("permission-revoked-at"), {
     target: { value: "2027-12-10T09:00" },
   });
@@ -192,10 +207,10 @@ it("показывает конфликт вместо успеха при от�
   await events.click(screen.getByTestId("permission-revoke-p1"));
   expect(screen.getByTestId("access-result")).toHaveTextContent("Доступа нет");
   const before = localStorage.getItem(STORAGE_KEY);
-  await events.click(screen.getByRole("button", { name: "Преобразовать" }));
+  await events.click(screen.getByTestId("import-confirm"));
   expect(screen.queryByTestId("import-status")).not.toBeInTheDocument();
   expect(await screen.findByTestId("import-error")).toHaveTextContent(
-    "permissions[0]: импорт не может отменить или перенести отзыв разрешения «p1»",
+    "permissions[0]: разрешение «p1» уже отозвано; изменён субъект, сервис или срок",
   );
   expect(screen.queryByTestId("migration-confirmation")).not.toBeInTheDocument();
   expect(screen.getByTestId("access-result")).toHaveTextContent("Доступа нет");
@@ -243,6 +258,7 @@ describe("редактирование разрешений", () => {
       expect(screen.queryByTestId("permission-item-p6")).not.toBeInTheDocument();
       expect(localStorage.getItem(STORAGE_KEY)).not.toBe(exported);
       await upload(exported);
+      await userEvent.setup().click(await screen.findByTestId("import-confirm"));
       await screen.findByTestId("import-status");
       expect(screen.getByTestId("permission-item-p6")).toHaveTextContent(`${day} — ${day} UTC`);
       expect(localStorage.getItem(STORAGE_KEY)).toBe(exported);
@@ -313,6 +329,7 @@ describe("редактирование разрешений", () => {
       expect(screen.queryByTestId("permission-item-p6")).not.toBeInTheDocument();
       expect(localStorage.getItem(STORAGE_KEY)).not.toBe(exported);
       await upload(exported);
+      await userEvent.setup().click(await screen.findByTestId("import-confirm"));
       await screen.findByTestId("import-status");
       expect(screen.getByTestId("permission-item-p6")).toBeInTheDocument();
       first.unmount();
@@ -524,6 +541,7 @@ describe("импорт конфигурации", () => {
   it("заменяет конфигурацию целиком и сохраняет её в браузере", async () => {
     renderApp();
     await upload(exportConfig(imported));
+    await userEvent.setup().click(await screen.findByTestId("import-confirm"));
     await screen.findByTestId("import-status");
 
     const items = screen.getAllByTestId(/^permission-item-/);
@@ -551,6 +569,7 @@ describe("импорт конфигурации", () => {
     await screen.findByTestId("import-error");
     await upload(exportConfig(imported));
 
+    await userEvent.setup().click(await screen.findByTestId("import-confirm"));
     await screen.findByTestId("import-status");
     expect(screen.queryByTestId("import-error")).not.toBeInTheDocument();
   });
@@ -595,6 +614,7 @@ describe("экспорт конфигурации", () => {
       expect(localStorage.getItem(STORAGE_KEY)).toBe(exported);
       await events.click(screen.getByTestId("permission-remove-p6"));
       await upload(exported);
+      await userEvent.setup().click(await screen.findByTestId("import-confirm"));
       await screen.findByTestId("import-status");
       first.unmount();
       renderApp();

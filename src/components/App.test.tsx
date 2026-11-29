@@ -67,11 +67,9 @@ describe("объяснение доступа", () => {
           .map(({ id, subject, serviceId }) => ({ id, subject, serviceId })),
       }),
     );
-    const confirmation = await screen.findByTestId("migration-confirmation");
+    const confirmation = await screen.findByTestId("import-preview");
     expect(screen.getAllByTestId(/^permission-item-/)).toHaveLength(5);
-    await userEvent
-      .setup()
-      .click(within(confirmation).getByRole("button", { name: "Преобразовать" }));
+    await userEvent.setup().click(within(confirmation).getByTestId("import-confirm"));
     expect(await screen.findByTestId("import-status")).toHaveTextContent(/^Конфигурация заменена$/);
     await pick("Анна Белова", "Учёт");
     for (const moment of ["1900-01-01T00:00", "2099-12-31T23:59"]) {
@@ -330,6 +328,7 @@ describe("объяснение доступа", () => {
         ],
       }),
     );
+    await userEvent.setup().click(await screen.findByTestId("import-confirm"));
     await screen.findByText("Конфигурация заменена");
     await pick("Анна Белова", "Учёт");
     const row = within(screen.getByTestId("access-explanation")).getByTestId("explanation-item-p1");
@@ -494,10 +493,10 @@ describe("преобразование и восстановление на эк
     await events.selectOptions(group, "Разработка");
     await pick("Вера Лисицына", "Репозиторий");
     await upload(legacy);
-    const confirm = await screen.findByTestId("migration-confirmation");
+    const confirm = await screen.findByTestId("import-preview");
     expect(confirm).toHaveTextContent("бессрочными");
     expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
-    await events.click(within(confirm).getByRole("button", { name: "Отмена" }));
+    await events.click(within(confirm).getByTestId("import-cancel"));
     expect(screen.queryByTestId("migration-confirmation")).not.toBeInTheDocument();
     expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
 
@@ -514,6 +513,7 @@ describe("преобразование и восстановление на эк
     expect(screen.getAllByTestId(/^permission-item-/)).toHaveLength(seedConfig.permissions.length);
 
     await upload(exportConfig({ ...seedConfig, permissions: [seedConfig.permissions[3]] }));
+    await userEvent.setup().click(await screen.findByTestId("import-confirm"));
     await screen.findByTestId("import-status");
     expect(group).toHaveDisplayValue("Разработка");
     expect(screen.getByTestId("user-select")).toHaveDisplayValue("Вера Лисицына");
@@ -550,6 +550,7 @@ describe("преобразование и восстановление на эк
     expect(localStorage.getItem(STORAGE_KEY)).toBe("{broken");
     const valid = exportConfig({ ...seedConfig, permissions: [groupPeriod] });
     await upload(valid);
+    await userEvent.setup().click(await screen.findByTestId("import-confirm"));
     await screen.findByTestId("import-status");
     expect(screen.queryByTestId("startup-error")).not.toBeInTheDocument();
     expect(screen.getByTestId("permission-item-p2")).toBeInTheDocument();
@@ -832,6 +833,7 @@ describe("фильтр сотрудников по группе", () => {
       screen.getByLabelText("Импортировать конфигурацию"),
       new File([imported], "config.json", { type: "application/json" }),
     );
+    await userEvent.setup().click(await screen.findByTestId("import-confirm"));
     await screen.findByText("Конфигурация заменена");
 
     expect(group).toHaveDisplayValue("Все группы");
@@ -950,7 +952,7 @@ it("отзыв прямой записи оставляет независиму
   expect(explanation.getAllByTestId(/^explanation-item-/)).toHaveLength(1);
   expect(explanation.getByTestId("explanation-item-p2")).toHaveAttribute("data-status", "active");
 });
-it("импорт v1 требует прежнее подтверждение и создаёт бессрочные строки без кнопок отзыва", async () => {
+it("импорт v1 требует единое подтверждение и создаёт бессрочные строки без кнопок отзыва", async () => {
   renderApp();
   const file = JSON.stringify({
     version: 1,
@@ -960,9 +962,9 @@ it("импорт v1 требует прежнее подтверждение и 
       .map((p) => ({ ...p, revokedAt: "2027-12-10T09:00:00.000Z" })),
   });
   await upload(file);
-  const confirm = await screen.findByTestId("migration-confirmation");
+  const confirm = await screen.findByTestId("import-preview");
   expect(screen.getAllByTestId(/^permission-item-/)).toHaveLength(5);
-  await userEvent.setup().click(within(confirm).getByRole("button", { name: "Преобразовать" }));
+  await userEvent.setup().click(within(confirm).getByTestId("import-confirm"));
   expect(await screen.findByTestId("import-status")).toHaveTextContent(/^Конфигурация заменена$/);
   expect(screen.getAllByTestId(/^permission-item-/)).toHaveLength(2);
   expect(screen.queryAllByTestId(/^permission-revoke-/)).toHaveLength(0);

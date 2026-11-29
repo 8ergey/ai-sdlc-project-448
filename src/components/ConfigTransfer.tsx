@@ -1,11 +1,31 @@
 import { Alert, Button, Group, List, Paper, Stack, Text, Title } from "@mantine/core";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { formatPermissionValidity } from "../app";
+import type { Permission } from "../app";
 import type { ImportResult, Simulator } from "../app";
 
-type Props = Pick<Simulator, "migrationSource" | "confirmMigration" | "cancelMigration"> & {
+type Props = Pick<
+  Simulator,
+  | "migrationSource"
+  | "confirmMigration"
+  | "cancelMigration"
+  | "importPreview"
+  | "confirmImport"
+  | "cancelImport"
+> & {
   exportJson?: () => string;
   onImport: (text: string) => ImportResult;
 };
+
+const describePermission = (permission: Permission): string =>
+  `${permission.subject.type === "user" ? "Сотрудник" : "Группа"} ${permission.subject.id}; сервис ${permission.serviceId}; ${formatPermissionValidity(permission.validity)}; отзыв: ${permission.revokedAt ?? "не назначен"}`;
+
+const summaryLabels = [
+  ["users", "Сотрудники"],
+  ["groups", "Группы"],
+  ["services", "Сервисы"],
+  ["memberships", "Членство"],
+] as const;
 
 export const ConfigTransfer = ({
   exportJson,
@@ -13,29 +33,43 @@ export const ConfigTransfer = ({
   migrationSource,
   confirmMigration,
   cancelMigration,
+  importPreview,
+  confirmImport,
+  cancelImport,
 }: Props) => {
   const [outcome, setOutcome] = useState<ImportResult | null>(null);
   const [reading, setReading] = useState(false);
 
+  const readGeneration = useRef(0);
+  useEffect(
+    () => () => {
+      readGeneration.current += 1;
+    },
+    [],
+  );
+
+  const cancelFile = () => {
+    readGeneration.current += 1;
+    setReading(false);
+    cancelImport();
+    setOutcome(null);
+  };
   const handleFile = async (file: File | undefined) => {
-    if (!file) {
-      return;
-    }
+    if (!file) return;
+    const generation = ++readGeneration.current;
+    cancelImport();
     setReading(true);
     setOutcome(null);
-    let contents: string;
     try {
-      contents = await file.text();
+      const contents = await file.text();
+      if (generation !== readGeneration.current) return;
+      setOutcome(onImport(contents));
     } catch {
-      if (migrationSource === "file") {
-        cancelMigration();
-      }
+      if (generation !== readGeneration.current) return;
       setOutcome({ status: "error", errors: ["Не удалось прочитать выбранный файл"] });
-      return;
     } finally {
-      setReading(false);
+      if (generation === readGeneration.current) setReading(false);
     }
-    setOutcome(onImport(contents));
   };
 
   return (
@@ -59,7 +93,6 @@ export const ConfigTransfer = ({
           <input
             type="file"
             accept=".json,application/json"
-            disabled={reading}
             aria-label="Импортировать конфигурацию"
             data-testid="import-input"
             onChange={(event) => {
@@ -68,6 +101,77 @@ export const ConfigTransfer = ({
             }}
           />
         </Group>
+        {reading && (
+          <Button data-testid="import-cancel" variant="default" onClick={cancelFile}>
+            Отменить чтение файла
+          </Button>
+        )}
+        {importPreview && (
+          <Alert title="Предпросмотр импорта" data-testid="import-preview">
+            <Stack gap="xs">
+              {outcome?.status === "preview-updated" && (
+                <Text component="output">
+                  Конфигурация изменилась. Предпросмотр пересчитан; проверьте его и подтвердите ещё
+                  раз.
+                </Text>
+              )}
+              <Text>
+                Импорт полностью заменит конфигурацию. Совместимые текущие отзывы сохраняются.
+              </Text>
+              {importPreview.legacy && <Text>JSON v1: все разрешения станут бессрочными.</Text>}
+              <Text size="sm">
+                Разрешения: добавлено {importPreview.added.length}, удалено{" "}
+                {importPreview.removed.length}, изменено {importPreview.changed.length}.
+              </Text>
+              {importPreview.added.map((permission) => (
+                <Text key={permission.id} data-testid={`import-preview-added-${permission.id}`}>
+                  Добавится #{permission.id}: {describePermission(permission)}
+                </Text>
+              ))}
+              {importPreview.removed.map((permission) => (
+                <Text key={permission.id} data-testid={`import-preview-removed-${permission.id}`}>
+                  Удалится #{permission.id}: {describePermission(permission)}
+                </Text>
+              ))}
+              {importPreview.changed.map(({ before, after }) => (
+                <Text key={after.id} data-testid={`import-preview-changed-${after.id}`}>
+                  Изменится #{after.id}: было {describePermission(before)} → станет{" "}
+                  {describePermission(after)}
+                </Text>
+              ))}
+              {importPreview.kept.map(({ before, after }) => (
+                <Text key={after.id} data-testid={`import-preview-kept-${after.id}`}>
+                  Сохранён отзыв #{after.id}: {describePermission(after)}. В файле отзыв:{" "}
+                  {before.revokedAt ?? "не назначен"} → сохранён {after.revokedAt}. Текущий отзыв
+                  имеет приоритет.
+                </Text>
+              ))}
+              {importPreview.empty && (
+                <Text data-testid="import-preview-empty">Различий разрешений нет.</Text>
+              )}
+              {summaryLabels.map(([key, label]) => {
+                const counts = importPreview.summary[key];
+                return (
+                  <Text size="sm" key={key}>
+                    {label}: +{counts.added} / −{counts.removed} / изменено {counts.changed}
+                  </Text>
+                );
+              })}
+              <Group>
+                <Button
+                  data-testid="import-confirm"
+                  disabled={reading}
+                  onClick={() => setOutcome(confirmImport())}
+                >
+                  Подтвердить импорт
+                </Button>
+                <Button data-testid="import-cancel" variant="default" onClick={cancelFile}>
+                  Отмена
+                </Button>
+              </Group>
+            </Stack>
+          </Alert>
+        )}
         {migrationSource && (
           <Alert
             color="blue"
@@ -76,11 +180,8 @@ export const ConfigTransfer = ({
           >
             <Stack gap="xs">
               <Text size="sm">
-                {migrationSource === "storage"
-                  ? "В браузере сохранён снимок JSON v1."
-                  : "В выбранном файле используется JSON v1."}{" "}
-                После преобразования все разрешения станут бессрочными. Экспорт будет в формате JSON
-                v2.
+                В браузере сохранён снимок JSON v1. После преобразования все разрешения станут
+                бессрочными. Экспорт будет в формате JSON v3.
               </Text>
               <Group>
                 <Button
@@ -107,7 +208,7 @@ export const ConfigTransfer = ({
             </Stack>
           </Alert>
         )}
-        {outcome?.status === "applied" && (
+        {outcome?.status === "applied" && importPreview === null && (
           <Text component="output" data-testid="import-status">
             Конфигурация заменена
           </Text>

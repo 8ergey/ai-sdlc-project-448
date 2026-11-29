@@ -168,6 +168,9 @@ export const App = () => {
     migrationSource,
     confirmMigration,
     cancelMigration,
+    importPreview,
+    confirmImport,
+    cancelImport,
   } = useSimulator();
 
   return (
@@ -194,6 +197,9 @@ export const App = () => {
         <ConfigTransfer
           exportJson={workspace?.exportJson}
           onImport={importJson}
+          importPreview={importPreview}
+          confirmImport={confirmImport}
+          cancelImport={cancelImport}
           migrationSource={migrationSource}
           confirmMigration={confirmMigration}
           cancelMigration={cancelMigration}

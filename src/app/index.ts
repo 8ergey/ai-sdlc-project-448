@@ -1,13 +1,16 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { calculateAccess, evaluateValidity } from "../domain/access";
 import type { AccessResult, PermissionStatus } from "../domain/access";
 import type { Config, Permission, Subject } from "../domain/model";
 import { convertLegacyConfig, exportConfig, parseConfigFile } from "./config-file";
+import { prepareImport } from "./prepare-import";
+import type { ImportPreview } from "./prepare-import";
 import { addPermission, removePermission, revokePermission } from "./permissions";
 import { loadConfig, saveConfig } from "./storage";
 import { formatUtcDay, shiftUtcDay } from "./utc-days";
 import { parseUtcTime, formatUtcTime } from "./utc-time";
 
+export type { ImportPreview } from "./prepare-import";
 export { formatPermissionValidity, formatUtcTimestamp } from "./utc-time";
 
 export type {
@@ -46,7 +49,7 @@ export type ParseResult =
 
 export type GrantResult = { ok: true } | { ok: false; message: string };
 export type ImportResult =
-  | { status: "applied" | "confirmation-required" }
+  | { status: "applied" | "confirmation-required" | "preview-updated" }
   | { status: "error"; errors: string[] };
 
 export type PermissionRow = {
@@ -73,10 +76,13 @@ type Workspace = {
 export type Simulator = {
   workspace: Workspace | null;
   startupErrors: string[];
-  migrationSource: "storage" | "file" | null;
+  migrationSource: "storage" | null;
   confirmMigration: () => ImportResult;
   cancelMigration: () => void;
   importJson: (text: string) => ImportResult;
+  importPreview: (ImportPreview & { legacy: boolean }) | null;
+  confirmImport: () => ImportResult;
+  cancelImport: () => void;
 };
 
 const describePermission = (permission: Permission, at: Date): PermissionRow => {
@@ -98,42 +104,29 @@ const describePermission = (permission: Permission, at: Date): PermissionRow => 
   };
 };
 
-const revocationImportErrors = (current: Config | null, next: Config): string[] => {
-  const revocations = new Map(
-    current?.permissions
-      .filter((permission) => permission.revokedAt !== undefined)
-      .map((permission) => [permission.id, permission.revokedAt]),
-  );
-  return next.permissions.flatMap((permission, index) =>
-    revocations.has(permission.id) && revocations.get(permission.id) !== permission.revokedAt
-      ? [
-          `permissions[${index}]: импорт не может отменить или перенести отзыв разрешения «${permission.id}»`,
-        ]
-      : [],
-  );
-};
-
 export const useSimulator = (): Simulator => {
   const [loaded, setLoaded] = useState(() => loadConfig());
   const [evaluationDate, setEvaluationDate] = useState<Date | null>(null);
   const [now, setNow] = useState(() => new Date());
-  const [pendingFile, setPendingFile] = useState<LegacyConfig | null>(null);
+  const [pendingImport, setPendingImport] = useState<{
+    source: Config;
+    revision: number;
+    preview: ImportPreview;
+    legacy: boolean;
+  } | null>(null);
   const config = "config" in loaded ? loaded.config : null;
+
+  const revision = useRef(0);
+  const currentConfig = useRef(config);
 
   const refreshClock = () => setNow(new Date());
   const replace = (next: Config, at = new Date()): void => {
+    currentConfig.current = next;
+    revision.current += 1;
     setLoaded({ status: "ready", config: next });
     setNow(at);
     saveConfig(next);
   };
-  const applyImport = (next: Config): ImportResult => {
-    const errors = revocationImportErrors(config, next);
-    setPendingFile(null);
-    if (errors.length > 0) return { status: "error", errors };
-    replace(next);
-    return { status: "applied" };
-  };
-
   const workspace: Workspace | null =
     config === null
       ? null
@@ -183,41 +176,54 @@ export const useSimulator = (): Simulator => {
 
   return {
     workspace,
-    startupErrors: loaded.status === "error" ? loaded.errors : [],
-    migrationSource: pendingFile !== null ? "file" : loaded.status === "legacy" ? "storage" : null,
-    confirmMigration: () => {
-      const legacy = pendingFile ?? (loaded.status === "legacy" ? loaded.legacy : null);
-      if (legacy !== null) {
-        return applyImport(convertLegacyConfig(legacy));
+    importPreview:
+      pendingImport === null ? null : { ...pendingImport.preview, legacy: pendingImport.legacy },
+    cancelImport: () => setPendingImport(null),
+    confirmImport: () => {
+      if (pendingImport === null)
+        return { status: "error", errors: ["Нет файла для подтверждения"] };
+      if (pendingImport.revision !== revision.current) {
+        const prepared = prepareImport(currentConfig.current, pendingImport.source);
+        if (!prepared.ok) {
+          setPendingImport(null);
+          return { status: "error", errors: prepared.errors };
+        }
+        setPendingImport({
+          ...pendingImport,
+          preview: prepared.preview,
+          revision: revision.current,
+        });
+        return { status: "preview-updated" };
       }
-      return { status: "error", errors: ["Нет конфигурации для преобразования"] };
+      replace(pendingImport.preview.config);
+      setPendingImport(null);
+      return { status: "applied" };
+    },
+    startupErrors: loaded.status === "error" ? loaded.errors : [],
+    migrationSource: loaded.status === "legacy" ? "storage" : null,
+    confirmMigration: () => {
+      if (loaded.status !== "legacy")
+        return { status: "error", errors: ["Нет конфигурации для преобразования"] };
+      replace(convertLegacyConfig(loaded.legacy));
+      return { status: "applied" };
     },
     cancelMigration: () => {
-      if (pendingFile !== null) {
-        setPendingFile(null);
-      } else if (loaded.status === "legacy") {
+      if (loaded.status === "legacy")
         setLoaded({
           status: "error",
           errors: ["Преобразование сохранённой конфигурации отменено"],
         });
-      }
     },
     importJson: (text) => {
-      const result = parseConfigFile(text);
-      if (!result.ok) {
-        setPendingFile(null);
-        return { status: "error", errors: result.errors };
-      }
-      if ("legacy" in result) {
-        const errors = revocationImportErrors(config, convertLegacyConfig(result.legacy));
-        if (errors.length > 0) {
-          setPendingFile(null);
-          return { status: "error", errors };
-        }
-        setPendingFile(result.legacy);
-        return { status: "confirmation-required" };
-      }
-      return applyImport(result.config);
+      setPendingImport(null);
+      const parsed = parseConfigFile(text);
+      if (!parsed.ok) return { status: "error", errors: parsed.errors };
+      const legacy = "legacy" in parsed;
+      const source = "legacy" in parsed ? convertLegacyConfig(parsed.legacy) : parsed.config;
+      const prepared = prepareImport(currentConfig.current, source);
+      if (!prepared.ok) return { status: "error", errors: prepared.errors };
+      setPendingImport({ source, revision: revision.current, preview: prepared.preview, legacy });
+      return { status: "confirmation-required" };
     },
   };
 };
