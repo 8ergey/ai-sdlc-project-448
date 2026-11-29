@@ -477,6 +477,51 @@ describe("досрочный отзыв на экране", () => {
     startsAt: "2027-12-07T00:00:00.000Z",
     endsAt: "2027-12-15T00:00:00.000Z",
   };
+  it.each(["", "2027-12-10T08:00"])(
+    "отклоняет незавершённый ввод вместо подстановки времени проверки %s",
+    async (evaluationTime) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date("2027-12-09T12:00:00Z"));
+      const config = {
+        ...seedConfig,
+        permissions: [{ ...seedConfig.permissions[0], validity: period }],
+      };
+      const saved = exportConfig(config);
+      localStorage.setItem(STORAGE_KEY, saved);
+      renderApp();
+      fireEvent.change(screen.getByTestId("evaluation-time"), {
+        target: { value: evaluationTime },
+      });
+      const field = screen.getByTestId<HTMLInputElement>("permission-revoked-at");
+      fireEvent.change(field, { target: { value: "2027-12-10T09:00" } });
+      // jsdom не моделирует незавершённые сегменты native datetime-local.
+      // В браузере такой ввод имеет пустой value при badInput=true.
+      const badInput = vi.spyOn(field.validity, "badInput", "get").mockReturnValue(true);
+      fireEvent.input(field, { target: { value: "" } });
+      const events = userEvent.setup();
+      await events.click(screen.getByTestId("permission-revoke-p1"));
+      expect(screen.getByTestId("permission-message")).toHaveTextContent(
+        "Момент отзыва недействителен",
+      );
+      expect(screen.getByTestId("permission-item-p1")).toBeInTheDocument();
+      expect(screen.getByTestId("permission-revoke-p1")).toBeInTheDocument();
+      expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
+      const exported = decodeURIComponent(
+        screen.getByTestId("export-link").getAttribute("href") ?? "",
+      ).split("charset=utf-8,")[1];
+      expect(JSON.parse(exported)).toEqual({ version: 3, ...config });
+      expect(screen.getByTestId("evaluation-time")).toHaveValue(evaluationTime);
+
+      badInput.mockRestore();
+      fireEvent.change(field, { target: { value: "2027-12-10T09:00" } });
+      fireEvent.change(field, { target: { value: "" } });
+      await events.click(screen.getByTestId("permission-revoke-p1"));
+      expect(screen.getByTestId("permission-message")).toHaveTextContent("Разрешение отозвано");
+      expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!).permissions[0].revokedAt).toBe(
+        evaluationTime ? "2027-12-10T08:00:00.000Z" : "2027-12-09T12:00:00.000Z",
+      );
+    },
+  );
   it("одно общее UTC-поле отзывает разные строки, сохраняя ввод, записи и сообщение", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2027-12-09T12:00:00Z"));

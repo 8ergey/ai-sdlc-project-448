@@ -331,6 +331,36 @@ describe("преобразование и восстановление конф�
 });
 
 describe("команда досрочного отзыва", () => {
+  it.each(["2027-12-07T00:00", "2027-12-10T09:00"])(
+    "отзывает истёкшее разрешение задним числом в %s и сохраняет историю",
+    (input) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      clock("2027-12-20T12:00:00Z");
+      localStorage.setItem(STORAGE_KEY, exportConfig(timedConfig));
+      const { workspace } = renderSimulator();
+      expect(workspace().permissionRows[0].status).toBe("expired");
+      act(() => expect(workspace().revokePermission("p2", input)).toEqual({ ok: true }));
+      const revokedAt = `${input}:00.000Z`;
+      const expected = {
+        ...timedConfig,
+        permissions: [{ ...timedConfig.permissions[0], revokedAt }],
+      };
+      expect(workspace().config).toEqual(expected);
+      expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!)).toEqual({ version: 3, ...expected });
+      expect(JSON.parse(workspace().exportJson())).toEqual({ version: 3, ...expected });
+      expect(workspace().permissionRows[0].status).toBe("revoked");
+      act(() => workspace().selectEvaluationTime("2027-12-07T00:00"));
+      expect(workspace().checkAccess("anna", "ledger").granted).toBe(input !== "2027-12-07T00:00");
+      act(() => workspace().selectEvaluationTime(input));
+      expect(workspace().checkAccess("anna", "ledger")).toEqual({
+        granted: false,
+        sources: [],
+        inactiveSources: [
+          { kind: "group", groupId: "accounting", permissionId: "p2", reason: "revoked" },
+        ],
+      });
+    },
+  );
   it("сохраняет запись, а отдельное удаление физически убирает только выбранный ID", () => {
     localStorage.setItem(STORAGE_KEY, exportConfig(timedConfig));
     const { workspace } = renderSimulator();

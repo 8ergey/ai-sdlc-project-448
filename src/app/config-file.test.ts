@@ -4,6 +4,7 @@ import { seedConfig } from "./seed";
 // Неизменённые parser/model из main 89e89bc143215c6051a13497a6c741701dc6b19f.
 // Fixture хранится в репозитории: проверка работает и в shallow checkout без main.
 import { parseConfigFile as parseV1 } from "../../tests/fixtures/config-v1/app/config-file";
+import { parseConfigFile as parseV2 } from "../../tests/fixtures/config-v2/app/config-file";
 
 const parseWith = (change: (file: Record<string, any>) => void) => {
   const file = JSON.parse(exportConfig(seedConfig));
@@ -376,4 +377,41 @@ it("v2 читает прежние сроки и игнорирует неизв
     permissions: config.permissions.map((p) => ({ ...p, revokedAt: "invalid" })),
   };
   expect(parseConfigFile(JSON.stringify(file))).toEqual({ ok: true, config });
+});
+
+it("неизменённый клиент v1/v2 отклоняет экспорт v3 с отзывом", () => {
+  const permission = {
+    ...seedConfig.permissions[0],
+    validity: {
+      kind: "period" as const,
+      startsAt: "2026-03-01T00:00:00.000Z",
+      endsAt: "2026-03-04T00:00:00.000Z",
+    },
+  };
+  const config = { ...seedConfig, permissions: [permission, seedConfig.permissions[1]] };
+  expect(parseV2(JSON.stringify({ version: 2, ...config }))).toEqual({ ok: true, config });
+  expect(
+    parseV2(
+      JSON.stringify({
+        version: 1,
+        ...config,
+        permissions: config.permissions.map(({ id, subject, serviceId }) => ({
+          id,
+          subject,
+          serviceId,
+        })),
+      }),
+    ),
+  ).toMatchObject({ ok: true, legacy: { permissions: expect.any(Array) } });
+
+  const revoked = {
+    ...config,
+    permissions: [{ ...permission, revokedAt: "2026-03-01T09:00:12.345Z" }, config.permissions[1]],
+  };
+  const exported = exportConfig(revoked);
+  expect(JSON.parse(exported)).toEqual({ version: 3, ...revoked });
+  expect(parseV2(exported)).toEqual({
+    ok: false,
+    errors: ["Версия формата 3 новее поддерживаемой 2"],
+  });
 });

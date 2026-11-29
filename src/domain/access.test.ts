@@ -312,3 +312,45 @@ it.each(["user", "group"] as const)(
       ).toBe(false);
   },
 );
+
+it("отзыв одной из двух пересекающихся временных прямых записей сохраняет вторую", () => {
+  const first = {
+    ...config.permissions[3],
+    validity: {
+      kind: "period" as const,
+      startsAt: "2026-03-01T00:00:00.000Z",
+      endsAt: "2026-03-04T00:00:00.000Z",
+    },
+    revokedAt: "2026-03-02T09:00:00.000Z",
+  };
+  const second = {
+    ...config.permissions[3],
+    id: "second",
+    validity: {
+      kind: "period" as const,
+      startsAt: "2026-03-02T00:00:00.000Z",
+      endsAt: "2026-03-05T00:00:00.000Z",
+    },
+  };
+  const snapshot = { ...config, permissions: [first, second] };
+  const before = structuredClone(snapshot);
+  const check = (iso: string) =>
+    calculateAccess(snapshot, {
+      userId: "anna",
+      serviceId: "mail",
+      at: new Date(iso),
+    });
+  expect(check("2026-03-02T08:59:59.999Z").sources).toEqual([
+    { kind: "direct", permissionId: "p4" },
+    { kind: "direct", permissionId: "second" },
+  ]);
+  for (const at of [first.revokedAt, "2026-03-03T12:00:00.000Z"]) {
+    expect(check(at)).toEqual({
+      granted: true,
+      sources: [{ kind: "direct", permissionId: "second" }],
+      inactiveSources: [{ kind: "direct", permissionId: "p4", reason: "revoked" }],
+    });
+  }
+  expect(snapshot).toEqual(before);
+  expect(check(second.validity.endsAt).granted).toBe(false);
+});

@@ -1,5 +1,5 @@
 import { Button, Group, NativeSelect, Paper, Stack, Text, TextInput, Title } from "@mantine/core";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type {
   Config,
   GrantResult,
@@ -53,6 +53,7 @@ export const PermissionsPanel = ({ config, rows, onGrant, onRemove, onRevoke }: 
   const [firstDay, setFirstDay] = useState("");
   const [lastDay, setLastDay] = useState("");
   const [revokedAt, setRevokedAt] = useState("");
+  const revokedAtInput = useRef<HTMLInputElement>(null);
 
   const subject = toSubject(subjectValue);
 
@@ -75,6 +76,7 @@ export const PermissionsPanel = ({ config, rows, onGrant, onRemove, onRevoke }: 
           Разрешения
         </Title>
         <TextInput
+          ref={revokedAtInput}
           type="datetime-local"
           label="Момент отзыва (UTC)"
           description="Если пусто — время проверки или текущие часы"
@@ -106,6 +108,10 @@ export const PermissionsPanel = ({ config, rows, onGrant, onRemove, onRevoke }: 
                   size="xs"
                   data-testid={`permission-revoke-${permission.id}`}
                   onClick={() => {
+                    if (revokedAtInput.current?.validity.badInput) {
+                      setMessage("Момент отзыва недействителен");
+                      return;
+                    }
                     const result = onRevoke(permission.id, revokedAt);
                     setMessage(result.ok ? "Разрешение отозвано" : result.message);
                   }}
