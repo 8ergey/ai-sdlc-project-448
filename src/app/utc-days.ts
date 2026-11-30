@@ -27,9 +27,3 @@ export const formatUtcDay = (value: Date): string => {
   const day = value.toISOString().split("T")[0];
   return day.startsWith("+") ? `${Number(day.slice(1, 7))}${day.slice(7)}` : day;
 };
-
-export const shiftUtcDay = (midnight: Date, days: number): Date | null => {
-  const date = new Date(midnight.getTime());
-  date.setUTCDate(date.getUTCDate() + days);
-  return Number.isFinite(date.getTime()) ? date : null;
-};

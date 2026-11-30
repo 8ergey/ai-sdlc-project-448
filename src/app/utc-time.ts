@@ -1,5 +1,5 @@
 import type { PermissionValidity } from "../domain/model";
-import { formatUtcDay, parseUtcDay, shiftUtcDay } from "./utc-days";
+import { formatUtcDay, parseUtcDay } from "./utc-days";
 
 /** datetime-local в этом приложении всегда задаёт минуту UTC. */
 export const parseUtcTime = (value: string): Date | null => {
@@ -21,9 +21,7 @@ export const formatUtcTimestamp = (value: string): string => `${value} (UTC)`;
 
 export const formatPermissionValidity = (validity: PermissionValidity): string => {
   if (validity.kind === "permanent") return "Бессрочно";
-  const lastDay = shiftUtcDay(new Date(validity.endsAt), -1);
-  if (lastDay === null) throw new Error("Недействительная граница периода");
-  return `На период ${formatUtcDay(new Date(validity.startsAt))} — ${formatUtcDay(lastDay)} UTC`;
+  return `На период ${validity.startsAt} — ${validity.endsAt} (конец не включён, UTC)`;
 };
 
 export const isUtcTimestamp = (value: unknown): value is string => {

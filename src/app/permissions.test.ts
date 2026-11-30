@@ -11,10 +11,10 @@ const accessOf = (config: typeof seedConfig, userId: string, serviceId: string) 
 
 const at = new Date("2027-12-08T12:00:00Z");
 const permanent = { kind: "permanent" } as const;
-const period = (firstDay: string, lastDay = firstDay): PermissionRequest => ({
+const period = (startsAt: string, expiresAt: string): PermissionRequest => ({
   kind: "period",
-  firstDay,
-  lastDay,
+  startsAt,
+  expiresAt,
 });
 const vera = { type: "user", id: "vera" } as const;
 const grant = (
@@ -23,7 +23,7 @@ const grant = (
   serviceId: string,
   request: PermissionRequest = permanent,
 ) => {
-  const result = addPermission(config, subject, serviceId, request, at);
+  const result = addPermission(config, subject, serviceId, request);
   if (!result.ok) {
     throw new Error(result.message);
   }
@@ -49,7 +49,7 @@ describe("добавление разрешения", () => {
   });
 
   it("не создаёт дубль уже выданного разрешения", () => {
-    const result = addPermission(seedConfig, { type: "user", id: "anna" }, "ledger", permanent, at);
+    const result = addPermission(seedConfig, { type: "user", id: "anna" }, "ledger", permanent);
 
     expect(result).toEqual({ ok: false, message: "Это разрешение уже выдано бессрочно" });
   });
@@ -65,87 +65,89 @@ describe("добавление разрешения", () => {
   });
 
   it.each([
-    ["2027-12-07", "2027-12-08", "2027-12-09"],
-    ["2027-12-31", "2027-12-31", "2028-01-01"],
-    ["2028-02-29", "2028-02-29", "2028-03-01"],
-  ])("сохраняет период %s – %s с исключённой границей UTC", (firstDay, lastDay, exclusiveDay) => {
-    const next = grant(seedConfig, vera, "ledger", period(firstDay, lastDay));
-
-    const expected = {
-      kind: "period",
-      startsAt: firstDay + "T00:00:00.000Z",
-      endsAt: exclusiveDay + "T00:00:00.000Z",
-    };
+    [
+      "2027-12-08T09:15",
+      "2027-12-08T15:45",
+      "2027-12-08T09:15:00.000Z",
+      "2027-12-08T15:45:00.000Z",
+    ],
+    [
+      "2027-12-31T23:30",
+      "2028-01-01T00:30",
+      "2027-12-31T23:30:00.000Z",
+      "2028-01-01T00:30:00.000Z",
+    ],
+    [
+      "2028-02-29T12:00",
+      "2028-03-01T09:00",
+      "2028-02-29T12:00:00.000Z",
+      "2028-03-01T09:00:00.000Z",
+    ],
+  ])("сохраняет точные границы %s – %s", (startsAt, expiresAt, start, end) => {
+    const next = grant(seedConfig, vera, "ledger", period(startsAt, expiresAt));
+    const expected = { kind: "period", startsAt: start, endsAt: end };
     expect(next.permissions.at(-1)?.validity).toEqual(expected);
     expect(JSON.parse(exportConfig(next)).permissions.at(-1).validity).toEqual(expected);
   });
 
   it.each([
-    ["", "", "первую и последнюю"],
-    ["", "2027-12-09", "первую"],
-    ["2027-12-09", "", "последнюю"],
-    ["2027-02-29", "2027-12-09", "Первая дата"],
-    ["2027-12-08", "2028-04-31", "Последняя дата"],
-    ["2027-12-09", "2027-12-08", "раньше"],
-  ])("отклоняет неверный ввод %s – %s", (firstDay, lastDay, reason) => {
-    const result = addPermission(seedConfig, vera, "ledger", period(firstDay, lastDay), at);
-
-    expect(result).toEqual({ ok: false, message: expect.stringContaining(reason) });
+    ["", "2027-12-09T09:00", "начало"],
+    ["2027-12-09T09:00", "", "окончание"],
+    ["2027-02-29T09:00", "2027-12-09T09:00", "Начало"],
+    ["2027-12-08T09:00", "2028-04-31T09:00", "Окончание"],
+    ["2027-12-09T09:00", "2027-12-08T09:00", "позже начала"],
+    ["2027-12-09T09:00", "2027-12-09T09:00", "позже начала"],
+  ])("отклоняет неверный ввод %s – %s", (startsAt, expiresAt, reason) => {
+    expect(addPermission(seedConfig, vera, "ledger", period(startsAt, expiresAt))).toEqual({
+      ok: false,
+      message: expect.stringContaining(reason),
+    });
   });
 
-  it("отклоняет выдачу ровно в момент окончания периода", () => {
+  it("сохраняет исторический интервал для проверки прошлого", () => {
     const result = addPermission(
       seedConfig,
       vera,
       "ledger",
-      period("2027-12-07"),
-      new Date("2027-12-08T00:00:00Z"),
+      period("2027-12-07T00:00", "2027-12-08T00:00"),
     );
 
-    expect(result).toEqual({ ok: false, message: expect.stringContaining("истёк") });
+    expect(result).toMatchObject({ ok: true });
   });
 
-  it("отклоняет пересечение, допускает соседство и отзывает только выбранный ID", () => {
-    const first = grant(seedConfig, vera, "ledger", period("2027-12-07", "2027-12-13"));
+  it("сохраняет пересекающиеся и соседние независимые разрешения", () => {
+    const first = grant(seedConfig, vera, "ledger", period("2027-12-07T00:00", "2027-12-14T00:00"));
     const existing = first.permissions.at(-1);
-    expect(addPermission(first, vera, "ledger", period("2027-12-13"), at)).toEqual({
-      ok: false,
-      message: expect.stringContaining("пересекается"),
-    });
+    expect(
+      addPermission(first, vera, "ledger", period("2027-12-13T00:00", "2027-12-14T00:00")),
+    ).toMatchObject({ ok: true });
 
-    const next = grant(first, vera, "ledger", period("2027-12-14"));
+    const next = grant(first, vera, "ledger", period("2027-12-14T00:00", "2027-12-15T00:00"));
     const added = next.permissions[next.permissions.length - 1];
     expect(added.id).not.toBe(existing?.id);
     expect(removePermission(next, added.id)).toEqual(first);
   });
 
-  it("отклоняет временную выдачу при бессрочной записи", () => {
+  it("выдаёт временное разрешение рядом с бессрочным", () => {
     const result = addPermission(
       seedConfig,
       { type: "user", id: "anna" },
       "ledger",
-      period("2027-12-09"),
-      at,
+      period("2027-12-09T00:00", "2027-12-10T00:00"),
     );
 
-    expect(result).toMatchObject({ ok: false, message: expect.stringContaining("бессрочно") });
+    expect(result).toMatchObject({ ok: true });
   });
 
-  it.each(["2027-12-08", "2027-12-09"])("бессрочная выдача конфликтует с периодом %s", (day) => {
-    const first = grant(seedConfig, vera, "ledger", period(day));
+  it.each(["2027-12-08", "2027-12-09"])("бессрочная выдача сосуществует с периодом %s", (day) => {
+    const first = grant(seedConfig, vera, "ledger", period(`${day}T00:00`, `${day}T23:59`));
 
-    expect(addPermission(first, vera, "ledger", permanent, at)).toMatchObject({ ok: false });
+    expect(addPermission(first, vera, "ledger", permanent)).toMatchObject({ ok: true });
   });
 
   it("бессрочная выдача сохраняет истёкшую запись с её ID", () => {
-    const first = grant(seedConfig, vera, "ledger", period("2027-12-08"));
-    const result = addPermission(
-      first,
-      vera,
-      "ledger",
-      permanent,
-      new Date("2027-12-09T00:00:00Z"),
-    );
+    const first = grant(seedConfig, vera, "ledger", period("2027-12-08T00:00", "2027-12-09T00:00"));
+    const result = addPermission(first, vera, "ledger", permanent);
 
     expect(result).toMatchObject({
       ok: true,
@@ -186,7 +188,7 @@ describe("отзыв разрешения", () => {
 });
 
 describe("досрочный отзыв без удаления", () => {
-  const config = grant(seedConfig, vera, "ledger", period("2027-12-07", "2027-12-13"));
+  const config = grant(seedConfig, vera, "ledger", period("2027-12-07T00:00", "2027-12-14T00:00"));
   it("меняет только выбранную запись, сохраняя её ID и исходный период", () => {
     const before = structuredClone(config);
     const result = revokePermission(config, "p6", at);
@@ -207,7 +209,7 @@ describe("досрочный отзыв без удаления", () => {
 it.each(["missing", "permanent", "repeated", "invalid", "before", "end", "after"])(
   "отказ отзыва %s не меняет конфигурацию",
   (caseName) => {
-    const first = grant(seedConfig, vera, "ledger", period("2027-12-07", "2027-12-13"));
+    const first = grant(seedConfig, vera, "ledger", period("2027-12-07T00:00", "2027-12-14T00:00"));
     const config =
       caseName === "repeated"
         ? {
@@ -235,7 +237,7 @@ it.each(["missing", "permanent", "repeated", "invalid", "before", "end", "after"
   },
 );
 it("разрешает отзыв ровно в начале периода", () => {
-  const config = grant(seedConfig, vera, "ledger", period("2027-12-07", "2027-12-13"));
+  const config = grant(seedConfig, vera, "ledger", period("2027-12-07T00:00", "2027-12-14T00:00"));
   expect(revokePermission(config, "p6", new Date("2027-12-07T00:00:00Z"))).toMatchObject({
     ok: true,
     config: {
@@ -247,26 +249,31 @@ it("разрешает отзыв ровно в начале периода", ()
 });
 it.each([
   ["2027-12-10T00:00:00.000Z", "2027-12-10", true],
-  ["2027-12-10T09:00:00.000Z", "2027-12-10", false],
+  ["2027-12-10T09:00:00.000Z", "2027-12-10", true],
   ["2027-12-10T09:00:00.000Z", "2027-12-11", true],
   ["2027-12-07T00:00:00.000Z", "2027-12-07", true],
 ])("новая выдача после отзыва %s с %s: %s", (revokedAt, firstDay, ok) => {
-  const first = grant(seedConfig, vera, "ledger", period("2027-12-07", "2027-12-13"));
+  const first = grant(seedConfig, vera, "ledger", period("2027-12-07T00:00", "2027-12-14T00:00"));
   const config = {
     ...first,
     permissions: first.permissions.map((p) => (p.id === "p6" ? { ...p, revokedAt } : p)),
   };
-  const result = addPermission(config, vera, "ledger", period(firstDay, "2027-12-14"), at);
+  const result = addPermission(
+    config,
+    vera,
+    "ledger",
+    period(`${firstDay}T00:00`, "2027-12-15T00:00"),
+  );
   expect(result.ok).toBe(ok);
 });
 it.each(["2027-12-07T00:00:00.000Z", "2027-12-08T12:00:00.000Z"])(
   "бессрочная выдача после фактического конца %s сохраняет отозванную запись",
   (revokedAt) => {
-    const first = grant(seedConfig, vera, "ledger", period("2027-12-07", "2027-12-13"));
+    const first = grant(seedConfig, vera, "ledger", period("2027-12-07T00:00", "2027-12-14T00:00"));
     const config = {
       ...first,
       permissions: first.permissions.map((p) => (p.id === "p6" ? { ...p, revokedAt } : p)),
     };
-    expect(addPermission(config, vera, "ledger", permanent, at)).toMatchObject({ ok: true });
+    expect(addPermission(config, vera, "ledger", permanent)).toMatchObject({ ok: true });
   },
 );

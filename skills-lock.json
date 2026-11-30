@@ -1,0 +1,167 @@
+{
+  "version": 1,
+  "skills": {
+    "code-review": {
+      "source": "local",
+      "sourceType": "local",
+      "path": ".claude/skills/code-review",
+      "computedHash": "5c784252646f78647d682f1ed3a2f0a87e836723869d07b2587ef52d6fec6a91"
+    },
+    "codebase-design": {
+      "source": "local",
+      "sourceType": "local",
+      "path": ".claude/skills/codebase-design",
+      "computedHash": "9cd73a73f82d986e9bca5bb94c63f1ee829fc5ab923d88756d7a7643c03ae9f9"
+    },
+    "diagnosing-bugs": {
+      "source": "local",
+      "sourceType": "local",
+      "path": ".claude/skills/diagnosing-bugs",
+      "computedHash": "84a0764dddd7bc294543465210287b9c8afc84561e9476e29af5aa8bfe32c984"
+    },
+    "domain-modeling": {
+      "source": "local",
+      "sourceType": "local",
+      "path": ".claude/skills/domain-modeling",
+      "computedHash": "18fd9c1b225ea276fc3f6de8b13f4bfc89c1703ea2e9e7c6c04d0c8c7c05c960"
+    },
+    "grill-me": {
+      "source": "local",
+      "sourceType": "local",
+      "path": ".claude/skills/grill-me",
+      "computedHash": "d983fc6945c3ac0b1dfdd957c53c1b5f2063f88b49944d595a5729ab3fc1794c"
+    },
+    "grill-with-docs": {
+      "source": "local",
+      "sourceType": "local",
+      "path": ".claude/skills/grill-with-docs",
+      "computedHash": "82c1260cc740362f058733c764da971e16b3f0a16562f0d572485ce3f1a6f0c1"
+    },
+    "grilling": {
+      "source": "local",
+      "sourceType": "local",
+      "path": ".claude/skills/grilling",
+      "computedHash": "aaf04e3e685f773a3d373ce1fdaecc02b93798adeb4c5b1337c79f85d57ded45"
+    },
+    "handoff": {
+      "source": "local",
+      "sourceType": "local",
+      "path": ".claude/skills/handoff",
+      "computedHash": "5565d3a5f7eb90092512634414a81924c77e4f782dbe25484922cdd86c7a3cc4"
+    },
+    "implement": {
+      "source": "local",
+      "sourceType": "local",
+      "path": ".claude/skills/implement",
+      "computedHash": "cc0cff2d48b275443bef9e8640237a62079ccc4619c879a018bdeb20bcfc3641"
+    },
+    "improve-codebase-architecture": {
+      "source": "local",
+      "sourceType": "local",
+      "path": ".claude/skills/improve-codebase-architecture",
+      "computedHash": "c6e5a84fb74af4072cb1a150c16de39ad4a90cc3277a2631f5af8dddd65ebd99"
+    },
+    "openspec-apply-change": {
+      "source": "local",
+      "sourceType": "local",
+      "path": ".claude/skills/openspec-apply-change",
+      "computedHash": "7bae58df2d6361596204e5d81829418c3eae58286ce914d154c336c24adade5a"
+    },
+    "openspec-archive-change": {
+      "source": "local",
+      "sourceType": "local",
+      "path": ".claude/skills/openspec-archive-change",
+      "computedHash": "cdfd7748769c5c860d5a538ca214aa6607a4cd25b811b3131a4488810b46266b"
+    },
+    "openspec-explore": {
+      "source": "local",
+      "sourceType": "local",
+      "path": ".claude/skills/openspec-explore",
+      "computedHash": "3e7c251fa2f4270307a49479fd0c76d19c6042849b4948335a034bb5ccca0a59"
+    },
+    "openspec-propose": {
+      "source": "local",
+      "sourceType": "local",
+      "path": ".claude/skills/openspec-propose",
+      "computedHash": "731d29d4c06dc9dcf882c94cb81321b21127ef9961e4214dca24b714e045a6f0"
+    },
+    "openspec-sync-specs": {
+      "source": "local",
+      "sourceType": "local",
+      "path": ".claude/skills/openspec-sync-specs",
+      "computedHash": "28e0f775ebb128e48b7e7cb417dacf12270a95203ffd20cad43ced62be319f76"
+    },
+    "openspec-update-change": {
+      "source": "local",
+      "sourceType": "local",
+      "path": ".claude/skills/openspec-update-change",
+      "computedHash": "4b2043a4f5c25a29dbcf7486e0889dc8a43f2d5a43a2f590aa8f88bbe448df57"
+    },
+    "pr": {
+      "source": "local",
+      "sourceType": "local",
+      "path": ".claude/skills/pr",
+      "computedHash": "ab61022b2d39a7affde6abf8966733b052dd5b849aa510b828be85385d2c0d2d"
+    },
+    "prototype": {
+      "source": "local",
+      "sourceType": "local",
+      "path": ".claude/skills/prototype",
+      "computedHash": "f6dd5e95ac350e2ef013da2b65f1d763a622188963258574d865d5e93973fded"
+    },
+    "research": {
+      "source": "local",
+      "sourceType": "local",
+      "path": ".claude/skills/research",
+      "computedHash": "70fe82bb28df83b26a49333ef74c572ec4add56c95c84d2ff0d8474fc762a4ca"
+    },
+    "retro": {
+      "source": "local",
+      "sourceType": "local",
+      "path": ".claude/skills/retro",
+      "computedHash": "0d0966a22fd9f9711c5d0530e6172797968128d3dc8e3f983197b62c575cff1e"
+    },
+    "setup-matt-pocock-skills": {
+      "source": "local",
+      "sourceType": "local",
+      "path": ".claude/skills/setup-matt-pocock-skills",
+      "computedHash": "f4d12172503bbb26d33b600b115b8994ad4d039f6901a571e00f887dbeb590dd"
+    },
+    "tdd": {
+      "source": "local",
+      "sourceType": "local",
+      "path": ".claude/skills/tdd",
+      "computedHash": "2d5c6c96411e358348cf99c3fa32038a0d7fba721b6d0ece927cec73846d07d2"
+    },
+    "to-spec": {
+      "source": "local",
+      "sourceType": "local",
+      "path": ".claude/skills/to-spec",
+      "computedHash": "93722d95e5260855d8a26d1b6565343180d982df8283e7229ffaceae479308c8"
+    },
+    "to-tickets": {
+      "source": "local",
+      "sourceType": "local",
+      "path": ".claude/skills/to-tickets",
+      "computedHash": "9f91bd7af3c6b79f6010b4f5baa182822bb365d603c443688169d916cfea46b9"
+    },
+    "triage": {
+      "source": "local",
+      "sourceType": "local",
+      "path": ".claude/skills/triage",
+      "computedHash": "68bd30f66055c5e59bacd364fb65f4409bc1cd5b071b976ececd1d512e5dfd1a"
+    },
+    "wayfinder": {
+      "source": "local",
+      "sourceType": "local",
+      "path": ".claude/skills/wayfinder",
+      "computedHash": "5c272fd44552cf16d02fe80a28aa534fc2f2992936347578f0b3d17e2355667f"
+    },
+    "writing-for-agents": {
+      "source": "local",
+      "sourceType": "local",
+      "path": ".claude/skills/writing-for-agents",
+      "computedHash": "8533adac15616f526cc34926643c5d6cd5198d4c8bab57ebdd9c69f3bfe5003c"
+    }
+  }
+}

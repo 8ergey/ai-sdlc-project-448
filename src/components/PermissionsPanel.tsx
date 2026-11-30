@@ -1,12 +1,12 @@
 import { Button, Group, NativeSelect, Paper, Stack, Text, TextInput, Title } from "@mantine/core";
 import { useRef, useState } from "react";
-import { formatUtcTimestamp } from "../app";
+import { formatPermissionValidity, formatUtcTimestamp } from "../app";
 import type {
   Config,
   GrantResult,
   Permission,
-  PermissionRequest,
   PermissionRow,
+  PermissionRequest,
   PermissionStatus,
   Subject,
 } from "../app";
@@ -58,22 +58,27 @@ export const PermissionsPanel = ({
   const [subjectValue, setSubjectValue] = useState("");
   const [serviceId, setServiceId] = useState("");
   const [message, setMessage] = useState("");
-  const [mode, setMode] = useState<PermissionRequest["kind"] | "">("");
-  const [firstDay, setFirstDay] = useState("");
-  const [lastDay, setLastDay] = useState("");
+  const [startsAt, setStartsAt] = useState("");
+  const [expiresAt, setExpiresAt] = useState("");
   const [revokedAt, setRevokedAt] = useState("");
+  const startsAtInput = useRef<HTMLInputElement>(null);
+  const expiresAtInput = useRef<HTMLInputElement>(null);
   const revokedAtInput = useRef<HTMLInputElement>(null);
 
   const subject = toSubject(subjectValue);
 
   const grant = () => {
-    if (!subject || !serviceId || !mode) {
+    if (!subject || !serviceId) {
+      return;
+    }
+    if (startsAtInput.current?.validity.badInput || expiresAtInput.current?.validity.badInput) {
+      setMessage("Недействительный момент начала или окончания периода");
       return;
     }
     const result = onGrant(
       subject,
       serviceId,
-      mode === "period" ? { kind: "period", firstDay, lastDay } : { kind: "permanent" },
+      startsAt || expiresAt ? { kind: "period", startsAt, expiresAt } : { kind: "permanent" },
     );
     setMessage(result.ok ? "Разрешение выдано" : result.message);
   };
@@ -96,7 +101,7 @@ export const PermissionsPanel = ({
           value={revokedAt}
           onChange={(event) => setRevokedAt(event.currentTarget.value)}
         />
-        {rows.map(({ permission, status, dates }) => (
+        {rows.map(({ permission, status }) => (
           <Group
             key={permission.id}
             justify="space-between"
@@ -105,7 +110,7 @@ export const PermissionsPanel = ({
             <div>
               <Text>{describePermission(permission, config)}</Text>
               <Text size="sm" c="dimmed">
-                {`#${permission.id} · ${dates ? `На период ${dates.firstDay} — ${dates.lastDay} UTC` : "Бессрочно"} · ${statusLabel[status]}`}
+                {`#${permission.id} · ${formatPermissionValidity(permission.validity)} · ${statusLabel[status]}`}
               </Text>
               {permission.revokedAt !== undefined && (
                 <Text size="sm" c="dimmed">
@@ -159,42 +164,24 @@ export const PermissionsPanel = ({
           />
         </Group>
         <Group align="flex-end">
-          <NativeSelect
-            label="Срок действия"
-            value={mode}
-            onChange={(event) =>
-              setMode(
-                event.currentTarget.value === "period"
-                  ? "period"
-                  : event.currentTarget.value === "permanent"
-                    ? "permanent"
-                    : "",
-              )
-            }
-            data={[
-              { value: "", label: "Не выбрано" },
-              { value: "permanent", label: "Бессрочно" },
-              { value: "period", label: "На период" },
-            ]}
+          <TextInput
+            ref={startsAtInput}
+            type="datetime-local"
+            label="Начало периода (UTC)"
+            description="Оба поля пусты — бессрочно"
+            data-testid="permission-starts-at"
+            value={startsAt}
+            onChange={(event) => setStartsAt(event.currentTarget.value)}
           />
-          {mode === "period" && (
-            <>
-              <TextInput
-                type="date"
-                label="Первая дата (UTC)"
-                data-testid="permission-starts-at"
-                value={firstDay}
-                onChange={(event) => setFirstDay(event.currentTarget.value)}
-              />
-              <TextInput
-                type="date"
-                label="Последняя дата (UTC)"
-                data-testid="permission-expires-at"
-                value={lastDay}
-                onChange={(event) => setLastDay(event.currentTarget.value)}
-              />
-            </>
-          )}
+          <TextInput
+            ref={expiresAtInput}
+            type="datetime-local"
+            label="Окончание периода (UTC)"
+            description="Момент окончания не включён"
+            data-testid="permission-expires-at"
+            value={expiresAt}
+            onChange={(event) => setExpiresAt(event.currentTarget.value)}
+          />
           <NativeSelect
             label="К какому сервису"
             data-testid="permission-service-select"
@@ -205,11 +192,7 @@ export const PermissionsPanel = ({
               ...config.services.map((service) => ({ value: service.id, label: service.name })),
             ]}
           />
-          <Button
-            data-testid="permission-add"
-            disabled={!subject || !serviceId || !mode}
-            onClick={grant}
-          >
+          <Button data-testid="permission-add" disabled={!subject || !serviceId} onClick={grant}>
             Выдать
           </Button>
         </Group>

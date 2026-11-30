@@ -1,6 +1,5 @@
 import type { Config, Group, Permission, Service, User } from "../domain/model";
 import type { LegacyConfig, ParseResult } from ".";
-import { isUtcMidnight } from "./utc-days";
 import { isUtcTimestamp } from "./utc-time";
 // Идентификаторы внутри списка уникальны. Разрешения и участие в группах ссылаются на
 // существующие записи, иначе файл отвергается целиком. Неизвестные поля игнорируются: новые
@@ -127,10 +126,8 @@ const readPermission = (item: Json, where: string, errors: string[]): Permission
     return { ...identity, validity: { kind: "permanent" } };
   }
   const { startsAt, endsAt } = validity;
-  if (!isUtcMidnight(startsAt) || !isUtcMidnight(endsAt)) {
-    errors.push(
-      `${where}: startsAt и endsAt должны быть существующими датами ISO 8601 с суффиксом T00:00:00.000Z`,
-    );
+  if (!isUtcTimestamp(startsAt) || !isUtcTimestamp(endsAt)) {
+    errors.push(`${where}: startsAt и endsAt должны быть каноническими UTC-моментами ISO 8601`);
     return null;
   }
   if (Date.parse(endsAt) <= Date.parse(startsAt)) {

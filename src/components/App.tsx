@@ -62,6 +62,7 @@ const AccessWorkspace = ({ workspace }: { workspace: NonNullable<Simulator["work
     <>
       <NativeSelect
         label="Группа"
+        data-testid="group-filter"
         value={visibleGroupId}
         onChange={(event) => {
           setGroupId(event.currentTarget.value);

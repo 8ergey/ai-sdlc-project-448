@@ -79,7 +79,6 @@ it("показывает ровно added-p5, removed-p6, changed-p3 с было
   const events = userEvent.setup();
   await events.selectOptions(screen.getByTestId("permission-subject-select"), "user:vera");
   await events.selectOptions(screen.getByTestId("permission-service-select"), "ledger");
-  await events.selectOptions(screen.getByRole("combobox", { name: "Срок действия" }), "permanent");
   await events.click(screen.getByTestId("permission-add"));
   await events.click(screen.getByTestId("permission-remove-p5"));
   original.permissions[2].serviceId = "mail";
@@ -349,7 +348,7 @@ it.each([
         endsAt: "2027-12-14T00:00:00.000Z",
       },
     },
-    reason: "startsAt и endsAt должны быть существующими датами",
+    reason: "startsAt и endsAt должны быть каноническими UTC-моментами",
   },
   {
     label: "v3: невозможная календарная дата",
@@ -362,7 +361,7 @@ it.each([
         endsAt: "2027-12-14T00:00:00.000Z",
       },
     },
-    reason: "startsAt и endsAt должны быть существующими датами",
+    reason: "startsAt и endsAt должны быть каноническими UTC-моментами",
   },
   {
     label: "v3: ошибочная ссылка",

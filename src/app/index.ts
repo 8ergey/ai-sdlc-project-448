@@ -7,7 +7,6 @@ import { prepareImport } from "./prepare-import";
 import type { ImportPreview } from "./prepare-import";
 import { addPermission, removePermission, revokePermission } from "./permissions";
 import { loadConfig, saveConfig } from "./storage";
-import { formatUtcDay, shiftUtcDay } from "./utc-days";
 import { parseUtcTime, formatUtcTime } from "./utc-time";
 
 export type { ImportPreview } from "./prepare-import";
@@ -31,7 +30,7 @@ export type {
 } from "../domain/model";
 export type PermissionRequest =
   | { kind: "permanent" }
-  | { kind: "period"; firstDay: string; lastDay: string };
+  | { kind: "period"; startsAt: string; expiresAt: string };
 
 export type LegacyConfig = Omit<Config, "permissions"> & {
   permissions: Omit<Permission, "validity" | "revokedAt">[];
@@ -55,7 +54,6 @@ export type ImportResult =
 export type PermissionRow = {
   permission: Permission;
   status: PermissionStatus;
-  dates: { firstDay: string; lastDay: string } | null;
 };
 
 type Workspace = {
@@ -83,25 +81,6 @@ export type Simulator = {
   importPreview: (ImportPreview & { legacy: boolean }) | null;
   confirmImport: () => ImportResult;
   cancelImport: () => void;
-};
-
-const describePermission = (permission: Permission, at: Date): PermissionRow => {
-  const { validity } = permission;
-  const lastDay = validity.kind === "period" ? shiftUtcDay(new Date(validity.endsAt), -1) : null;
-  if (validity.kind === "period" && lastDay === null) {
-    throw new Error(`У разрешения ${permission.id} недействительная граница периода`);
-  }
-  return {
-    permission,
-    status: evaluateValidity(permission, at),
-    dates:
-      validity.kind === "period" && lastDay !== null
-        ? {
-            firstDay: formatUtcDay(new Date(validity.startsAt)),
-            lastDay: formatUtcDay(lastDay),
-          }
-        : null,
-  };
 };
 
 export const useSimulator = (): Simulator => {
@@ -132,11 +111,12 @@ export const useSimulator = (): Simulator => {
       ? null
       : {
           config,
-          permissionRows: config.permissions.map((permission) =>
-            describePermission(permission, now),
-          ),
+          permissionRows: config.permissions.map((permission) => ({
+            permission,
+            status: evaluateValidity(permission, now),
+          })),
           permissionRowsAt: now.toISOString(),
-          evaluationTime: evaluationDate === null ? "" : formatUtcTime(evaluationDate),
+          evaluationTime: formatUtcTime(evaluationDate ?? now),
           selectEvaluationTime: (input) => {
             const date = parseUtcTime(input);
             if (date !== null || input === "") {
@@ -153,7 +133,7 @@ export const useSimulator = (): Simulator => {
             calculateAccess(config, { userId, serviceId, at: evaluationDate ?? now }),
           grantPermission: (subject, serviceId, request) => {
             const at = new Date();
-            const result = addPermission(config, subject, serviceId, request, at);
+            const result = addPermission(config, subject, serviceId, request);
             if (!result.ok) {
               setNow(at);
               return result;

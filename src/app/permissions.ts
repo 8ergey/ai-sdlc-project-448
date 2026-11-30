@@ -1,6 +1,6 @@
 import type { Config, PermissionValidity, Subject } from "../domain/model";
 import type { PermissionRequest } from ".";
-import { parseUtcDay, shiftUtcDay } from "./utc-days";
+import { parseUtcTime } from "./utc-time";
 
 type GrantFailure = { ok: false; message: string };
 type AddPermissionResult = { ok: true; config: Config } | GrantFailure;
@@ -17,38 +17,18 @@ const nextPermissionId = (config: Config): string => {
   return `p${number}`;
 };
 
-const resolveValidity = (request: PermissionRequest, at: Date): PermissionValidity | string => {
+const resolveValidity = (request: PermissionRequest): PermissionValidity | string => {
   if (request.kind === "permanent") {
     return { kind: "permanent" };
   }
-  const { firstDay, lastDay } = request;
-  if (!firstDay && !lastDay) {
-    return "Укажите первую и последнюю даты периода";
-  }
-  if (!firstDay) {
-    return "Укажите первую дату периода";
-  }
-  if (!lastDay) {
-    return "Укажите последнюю дату периода";
-  }
-  const start = parseUtcDay(firstDay);
-  if (start === null) {
-    return "Первая дата периода недействительна";
-  }
-  const last = parseUtcDay(lastDay);
-  if (last === null) {
-    return "Последняя дата периода недействительна";
-  }
-  if (last.getTime() < start.getTime()) {
-    return "Последняя дата периода раньше первой";
-  }
-  const end = shiftUtcDay(last, 1);
-  if (end === null) {
-    return "Для последней даты периода нельзя сохранить следующую дату UTC";
-  }
-  if (end.getTime() <= at.getTime()) {
-    return "Указанный период уже истёк";
-  }
+  const { startsAt, expiresAt } = request;
+  if (!startsAt) return "Укажите начало периода";
+  if (!expiresAt) return "Укажите окончание периода";
+  const start = parseUtcTime(startsAt);
+  if (start === null) return "Начало периода недействительно";
+  const end = parseUtcTime(expiresAt);
+  if (end === null) return "Окончание периода недействительно";
+  if (end.getTime() <= start.getTime()) return "Окончание периода должно быть позже начала";
   return { kind: "period", startsAt: start.toISOString(), endsAt: end.toISOString() };
 };
 
@@ -57,7 +37,6 @@ export const addPermission = (
   subject: Subject,
   serviceId: string,
   request: PermissionRequest,
-  at: Date,
 ): AddPermissionResult => {
   const subjects = subject.type === "user" ? config.users : config.groups;
   if (
@@ -66,27 +45,21 @@ export const addPermission = (
   ) {
     return { ok: false, message: "Выберите существующего получателя и сервис" };
   }
-  const validity = resolveValidity(request, at);
+  const validity = resolveValidity(request);
   if (typeof validity === "string") {
     return { ok: false, message: validity };
   }
 
-  const starts = validity.kind === "period" ? Date.parse(validity.startsAt) : at.getTime();
-  const ends = validity.kind === "period" ? Date.parse(validity.endsAt) : Infinity;
-  for (const permission of config.permissions) {
-    if (permission.serviceId !== serviceId || !sameSubject(permission.subject, subject)) {
-      continue;
-    }
-    const existing = permission.validity;
-    if (existing.kind === "permanent") {
-      return { ok: false, message: "Это разрешение уже выдано бессрочно" };
-    }
-    const existingStart = Date.parse(existing.startsAt);
-    const existingEnd = Date.parse(permission.revokedAt ?? existing.endsAt);
-    if (existingStart === existingEnd) continue;
-    if (starts < existingEnd && existingStart < ends) {
-      return { ok: false, message: `Срок пересекается с разрешением ${permission.id}` };
-    }
+  if (
+    validity.kind === "permanent" &&
+    config.permissions.some(
+      (permission) =>
+        permission.serviceId === serviceId &&
+        sameSubject(permission.subject, subject) &&
+        permission.validity.kind === "permanent",
+    )
+  ) {
+    return { ok: false, message: "Это разрешение уже выдано бессрочно" };
   }
 
   return {

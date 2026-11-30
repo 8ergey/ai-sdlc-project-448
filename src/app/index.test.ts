@@ -360,7 +360,7 @@ describe("часы симулятора", () => {
     clock("2027-12-14T00:00:00.123Z");
     act(() => workspace().checkNow());
     const present = workspace().checkAccess("anna", "ledger");
-    expect(workspace().evaluationTime).toBe("");
+    expect(workspace().evaluationTime).toBe("2027-12-14T00:00");
     expect(present.evaluatedAt).toBe("2027-12-14T00:00:00.123Z");
     expect(workspace().permissionRowsAt).toBe(present.evaluatedAt);
     expect(present.explanation[0].status).toBe("expired");
@@ -368,22 +368,20 @@ describe("часы симулятора", () => {
   });
 
   it.each([
-    ["", "", "первую и последнюю"],
-    ["", "2027-12-09", "первую"],
-    ["2027-12-09", "", "последнюю"],
-    ["2027-02-29", "2027-12-09", "Первая дата"],
-    ["2027-12-08", "2027-02-29", "Последняя дата"],
-    ["2027-12-08", "2028-04-31", "Последняя дата"],
-    ["2027-12-09", "2027-12-08", "раньше"],
-    ["2027-12-07", "2027-12-07", "истёк"],
-    ["275760-09-13", "275760-09-13", "нельзя сохранить следующую"],
-  ])("отказ выдачи %s — %s сохраняет конфигурацию и хранилище", (firstDay, lastDay, reason) => {
+    ["", "2027-12-09T09:00", "начало"],
+    ["2027-12-09T09:00", "", "окончание"],
+    ["2027-02-29T09:00", "2027-12-09T09:00", "Начало"],
+    ["2027-12-08T09:00", "2027-02-29T09:00", "Окончание"],
+    ["2027-12-08T09:00", "2028-04-31T09:00", "Окончание"],
+    ["2027-12-09T09:00", "2027-12-08T09:00", "позже начала"],
+    ["2027-12-09T09:00", "2027-12-09T09:00", "позже начала"],
+  ])("отказ выдачи %s — %s сохраняет конфигурацию и хранилище", (startsAt, expiresAt, reason) => {
     vi.useFakeTimers({ toFake: ["Date"] });
     clock("2027-12-08T12:00:00Z");
     const previous = exportConfig(seedConfig);
     localStorage.setItem(STORAGE_KEY, previous);
     const { workspace } = renderSimulator();
-    const request: PermissionRequest = { kind: "period", firstDay, lastDay };
+    const request: PermissionRequest = { kind: "period", startsAt, expiresAt };
     act(() =>
       expect(workspace().grantPermission({ type: "user", id: "vera" }, "ledger", request)).toEqual({
         ok: false,
@@ -411,35 +409,28 @@ describe("часы симулятора", () => {
     expect(workspace().checkAccess("anna", "ledger").granted).toBe(true);
   });
 
-  it("выбранная дата влияет только на проверку, выдача использует часы в момент команды", () => {
+  it("позволяет выдать исторический интервал и проверить прошлое после подтверждения импорта", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
-    clock("2027-12-13T23:59:59.999Z");
-    const saved = exportConfig(timedConfig);
-    localStorage.setItem(STORAGE_KEY, saved);
-    const { workspace } = renderSimulator();
-    act(() => workspace().selectEvaluationTime("2027-12-13T00:00"));
-
-    clock("2027-12-14T00:00:00.000Z");
-    act(() => {
-      // Часы изменились после последнего рендера.
+    clock("2027-12-14T00:00:00Z");
+    const { workspace, result } = renderSimulator();
+    act(() =>
       expect(
         workspace().grantPermission({ type: "user", id: "vera" }, "ledger", {
           kind: "period",
-          firstDay: "2027-12-13",
-          lastDay: "2027-12-13",
+          startsAt: "2026-03-10T09:00",
+          expiresAt: "2026-03-20T18:00",
         }),
-      ).toMatchObject({ ok: false, message: expect.stringContaining("истёк") });
-    });
-    act(() => workspace().selectEvaluationTime("2027-12-13T00:00"));
-    expect(workspace().checkAccess("anna", "ledger").granted).toBe(true);
-    expect(workspace().permissionRows[0].status).toBe("expired");
-    expect(workspace().config).toEqual(timedConfig);
-    expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
-
-    clock("2027-12-07T00:00:00.000Z");
-    act(() => workspace().selectEvaluationTime("2027-12-13T00:00"));
-    expect(workspace().checkAccess("anna", "ledger").granted).toBe(true);
-    expect(workspace().permissionRows[0].status).toBe("active");
+      ).toEqual({ ok: true }),
+    );
+    const exported = workspace().exportJson();
+    act(() => workspace().selectEvaluationTime("2026-03-15T12:00"));
+    expect(workspace().checkAccess("vera", "ledger").granted).toBe(true);
+    expect(workspace().permissionRows.at(-1)?.status).toBe("expired");
+    act(() => result.current.importJson(exported));
+    act(() => result.current.confirmImport());
+    expect(workspace().exportJson()).toBe(exported);
+    expect(workspace().checkAccess("vera", "ledger").granted).toBe(true);
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(exported);
   });
 });
 
@@ -815,7 +806,7 @@ it.each([
   act(() => workspace().selectEvaluationTime(selection));
   clock("2027-12-10T09:00:12.345Z");
   act(() => expect(workspace().revokePermission("p2", input)).toEqual({ ok: true }));
-  expect(workspace().evaluationTime).toBe(selection);
+  expect(workspace().evaluationTime).toBe(selection || "2027-12-10T09:00");
   expect(workspace().config.permissions[0].revokedAt).toBe(revokedAt);
   expect(workspace().checkAccess("anna", "ledger").granted).toBe(granted);
   expect(workspace().permissionRows[0].status).toBe("revoked");

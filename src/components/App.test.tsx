@@ -312,7 +312,9 @@ describe("объяснение доступа", () => {
       expect(direct).toHaveTextContent("Отозвано с начала периода; разрешение не давало доступа");
     }
     expect(group).toHaveAttribute("data-status", "expired");
-    expect(group).toHaveTextContent("На период 2026-03-01 — 2026-03-10 UTC");
+    expect(group).toHaveTextContent(
+      "На период 2026-03-01T00:00:00.000Z — 2026-03-11T00:00:00.000Z (конец не включён, UTC)",
+    );
     expect(group).toHaveTextContent(
       "Прекратилось с 2026-03-11T00:00:00.000Z (UTC) — окончание срока",
     );
@@ -335,7 +337,9 @@ describe("объяснение доступа", () => {
     setMoment("2026-03-05T09:00");
     expect(row).toHaveAttribute("data-status", "active");
     expect(row).toHaveTextContent("#p1");
-    expect(row).toHaveTextContent("На период 2026-03-01 — 2026-03-10 UTC");
+    expect(row).toHaveTextContent(
+      "На период 2026-03-01T00:00:00.000Z — 2026-03-11T00:00:00.000Z (конец не включён, UTC)",
+    );
     expect(row).toHaveTextContent("Прекратится с 2026-03-05T09:00:12.345Z (UTC) — отзыв");
     expect(row).toHaveTextContent("Назначен отзыв: 2026-03-05T09:00:12.345Z (UTC)");
     expect(row).not.toHaveTextContent("отозвано");
@@ -343,7 +347,9 @@ describe("объяснение доступа", () => {
       setMoment(moment);
       expect(row).toHaveAttribute("data-status", "revoked");
       expect(row).toHaveTextContent("отозвано");
-      expect(row).toHaveTextContent("На период 2026-03-01 — 2026-03-10 UTC");
+      expect(row).toHaveTextContent(
+        "На период 2026-03-01T00:00:00.000Z — 2026-03-11T00:00:00.000Z (конец не включён, UTC)",
+      );
       expect(row).toHaveTextContent("Прекратилось с 2026-03-05T09:00:12.345Z (UTC) — отзыв");
       expect(row).not.toHaveTextContent("Назначен отзыв");
     }
@@ -607,7 +613,7 @@ describe("экран расчёта доступа", () => {
     evaluateOn("2027-12-07");
     expect(screen.getByTestId("access-result")).toHaveTextContent("Доступ есть");
     await events.click(now);
-    expect(screen.getByTestId("evaluation-time")).toHaveValue("");
+    expect(screen.getByTestId("evaluation-time")).toHaveValue("2027-12-06T23:59");
     expect(screen.getByTestId("access-result")).toHaveTextContent("Доступа нет");
     expect(screen.getByTestId("inactive-access-sources")).toHaveTextContent("Ещё не действует");
     vi.setSystemTime(new Date("2027-12-13T23:59:59.999Z"));
@@ -709,7 +715,7 @@ describe("фильтр сотрудников по группе", () => {
     );
     renderApp();
     const events = userEvent.setup();
-    const group = screen.getByRole("combobox", { name: "Группа" });
+    const group = screen.getByTestId("group-filter");
     const allEmployees = [
       "Не выбран",
       "Анна Белова",
@@ -734,7 +740,7 @@ describe("фильтр сотрудников по группе", () => {
   it("сбрасывает сотрудника из другой группы и сохраняет сервис", async () => {
     renderApp();
     const events = userEvent.setup();
-    const group = screen.getByRole("combobox", { name: "Группа" });
+    const group = screen.getByTestId("group-filter");
     const employee = screen.getByRole("combobox", { name: "Сотрудник" });
     const service = screen.getByRole("combobox", { name: "Сервис" });
     await pick("Вера Лисицына", "Репозиторий");
@@ -770,9 +776,7 @@ describe("фильтр сотрудников по группе", () => {
     expect(screen.getByTestId("access-result")).toHaveTextContent("Доступ есть");
     expect(screen.getByTestId("access-sources")).toHaveTextContent("Группа «Разработка»");
 
-    await userEvent
-      .setup()
-      .selectOptions(screen.getByRole("combobox", { name: "Группа" }), "Кадры");
+    await userEvent.setup().selectOptions(screen.getByTestId("group-filter"), "Кадры");
 
     expect(employeeOptions()).toEqual(["Не выбран"]);
     expect(screen.getByTestId("access-result")).toHaveTextContent("Выберите сотрудника и сервис");
@@ -792,7 +796,7 @@ describe("фильтр сотрудников по группе", () => {
     );
     renderApp();
     const events = userEvent.setup();
-    const group = screen.getByRole("combobox", { name: "Группа" });
+    const group = screen.getByTestId("group-filter");
     const employee = screen.getByRole("combobox", { name: "Сотрудник" });
     const service = screen.getByRole("combobox", { name: "Сервис" });
     await events.selectOptions(group, "Бухгалтерия");
@@ -812,7 +816,7 @@ describe("фильтр сотрудников по группе", () => {
   it("после импорта сбрасывает исчезнувшие группу и сотрудника", async () => {
     renderApp();
     const events = userEvent.setup();
-    const group = screen.getByRole("combobox", { name: "Группа" });
+    const group = screen.getByTestId("group-filter");
     const employee = screen.getByRole("combobox", { name: "Сотрудник" });
     await events.selectOptions(group, "Разработка");
     await pick("Вера Лисицына", "Репозиторий");
@@ -865,7 +869,7 @@ it("точная проверка UTC не меняет текущий стат�
   );
   vi.setSystemTime(new Date("2027-12-15T12:34:56.789Z"));
   await userEvent.setup().click(screen.getByRole("button", { name: "Проверить сейчас" }));
-  expect(input).toHaveValue("");
+  expect(input).toHaveValue("2027-12-15T12:34");
   expect(screen.getByTestId("access-result")).toHaveTextContent("Доступа нет");
   expect(screen.getByTestId("access-explanation")).toHaveTextContent(
     "Момент расчёта: 2027-12-15T12:34:56.789Z (UTC)",
@@ -894,7 +898,9 @@ it.each(["direct", "group"])(
     });
     await userEvent.setup().click(screen.getByTestId(`permission-revoke-${permission.id}`));
     const row = screen.getByTestId(`permission-item-${permission.id}`);
-    expect(row).toHaveTextContent("2027-12-07 — 2027-12-13 UTC");
+    expect(row).toHaveTextContent(
+      "2027-12-07T00:00:00.000Z — 2027-12-14T00:00:00.000Z (конец не включён, UTC)",
+    );
     expect(row).toHaveTextContent("Действует");
     expect(row).toHaveTextContent("Запланирован отзыв");
     expect(row).toHaveTextContent("2027-12-10T09:00:00.000Z");
